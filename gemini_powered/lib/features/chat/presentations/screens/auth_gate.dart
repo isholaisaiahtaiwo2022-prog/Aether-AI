@@ -15,17 +15,24 @@ class AuthGate extends StatelessWidget {
       stream: supabase.auth.onAuthStateChange,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          return const Scaffold(
+          debugPrint('AUTH GATE ERROR: ${snapshot.error}');
+          debugPrint('AUTH GATE STACK: ${snapshot.stackTrace}');
+
+          return Scaffold(
             body: Center(
-              child: Text('Unable to check authentication status.'),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: SelectableText(
+                  'Authentication Error:\n\n${snapshot.error}',
+                  textAlign: TextAlign.center,
+                ),
+              ),
             ),
           );
         }
-
         // Use the latest auth event, or the existing session
         // when the stream has not emitted an event yet.
-        final session =
-            snapshot.data?.session ?? supabase.auth.currentSession;
+        final session = snapshot.data?.session ?? supabase.auth.currentSession;
 
         if (session != null) {
           return const ChatScreen();

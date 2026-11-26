@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:testing/features/chat/presentations/screens/signup_screen.dart';
 
 import 'package:testing/features/chat/data/repositories/services/auth_service.dart';
 
@@ -40,15 +41,13 @@ class _LoginScreenState extends State<LoginScreen>
       curve: Curves.easeIn,
     );
 
-    _slideAnimation = Tween<Offset>(
-      begin: const Offset(0, 0.15),
-      end: Offset.zero,
-    ).animate(
-      CurvedAnimation(
-        parent: _animationController,
-        curve: Curves.easeOutCubic,
-      ),
-    );
+    _slideAnimation =
+        Tween<Offset>(begin: const Offset(0, 0.15), end: Offset.zero).animate(
+          CurvedAnimation(
+            parent: _animationController,
+            curve: Curves.easeOutCubic,
+          ),
+        );
 
     _animationController.forward();
   }
@@ -66,9 +65,7 @@ class _LoginScreenState extends State<LoginScreen>
 
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(content: Text(message)),
-      );
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _signIn() async {
@@ -191,10 +188,7 @@ class _LoginScreenState extends State<LoginScreen>
 
                       const Text(
                         'Sign in to continue your journey with Aether.',
-                        style: TextStyle(
-                          color: Colors.grey,
-                          fontSize: 14,
-                        ),
+                        style: TextStyle(color: Colors.grey, fontSize: 14),
                       ),
 
                       const SizedBox(height: 35),
@@ -286,13 +280,15 @@ class _LoginScreenState extends State<LoginScreen>
                         width: double.infinity,
                         height: 56,
                         child: ElevatedButton(
-                          onPressed:
-                              (_isLoading || _isGoogleLoading) ? null : _signIn,
+                          onPressed: (_isLoading || _isGoogleLoading)
+                              ? null
+                              : _signIn,
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFFFF8A3D),
                             foregroundColor: Colors.white,
-                            disabledBackgroundColor:
-                                const Color(0xFFFF8A3D).withValues(alpha: 0.5),
+                            disabledBackgroundColor: const Color(
+                              0xFFFF8A3D,
+                            ).withValues(alpha: 0.5),
                             elevation: 0,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(16),
@@ -384,11 +380,17 @@ class _LoginScreenState extends State<LoginScreen>
 
                       Center(
                         child: TextButton(
-                          onPressed: () {
-                            _showMessage(
-                              'Account creation will be available in the next step.',
-                            );
-                          },
+                          onPressed: (_isLoading || _isGoogleLoading)
+                              ? null
+                              : () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (context) =>
+                                          const SignupScreen(),
+                                    ),
+                                  );
+                                },
                           child: const Text.rich(
                             TextSpan(
                               text: "Don't have an account? ",
