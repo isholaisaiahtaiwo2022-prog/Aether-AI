@@ -34,6 +34,7 @@ class _SignupScreenState extends State<SignupScreen> {
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
   final _fullNameController = TextEditingController();
+  final _confirmPasswordFieldKey = GlobalKey<FormFieldState<String>>();
 
   bool _isLoading = false;
   bool _obscurePassword = true;
@@ -246,17 +247,18 @@ class _SignupScreenState extends State<SignupScreen> {
                     controller: _passwordController,
                     onChanged: (_) {
                       setState(() {});
+                      _confirmPasswordFieldKey.currentState?.validate();
                     },
                     obscureText: _obscurePassword,
                     textInputAction: TextInputAction.next,
                     autofillHints: const [AutofillHints.newPassword],
                     validator: (value) {
                       if (value == null || value.isEmpty) {
-                        return 'Please enter a password.';
+                        return 'Please enter a password';
                       }
 
-                      if (value.length < 8) {
-                        return 'Password must be at least 8 characters.';
+                      if (!_isPasswordStrong) {
+                        return 'Your password does not meet all the requirements';
                       }
 
                       return null;
@@ -348,6 +350,7 @@ class _SignupScreenState extends State<SignupScreen> {
 
                   TextFormField(
                     controller: _confirmPasswordController,
+                    key: _confirmPasswordFieldKey,
                     obscureText: _obscureConfirmPassword,
                     textInputAction: TextInputAction.done,
                     onFieldSubmitted: (_) => _signUp(),
