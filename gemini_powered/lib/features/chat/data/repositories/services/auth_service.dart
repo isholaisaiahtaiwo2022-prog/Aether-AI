@@ -1,4 +1,3 @@
-
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -7,17 +6,22 @@ class AuthService {
 
   User? get currentUser => _supabase.auth.currentUser;
 
-  Stream<AuthState> get authStateChanges =>
-      _supabase.auth.onAuthStateChange;
+  Stream<AuthState> get authStateChanges => _supabase.auth.onAuthStateChange;
 
   // Create an account
+
   Future<AuthResponse> signUp({
+    required String fullName,
     required String email,
     required String password,
   }) async {
     return await _supabase.auth.signUp(
       email: email.trim(),
       password: password,
+      data: {'display_name': fullName.trim()},
+      emailRedirectTo: kIsWeb
+          ? 'http://localhost:3000'
+          : 'aetherai://auth-callback/',
     );
   }
 
@@ -49,11 +53,7 @@ class AuthService {
   }
 
   // Request password reset
-  Future<void> resetPassword({
-    required String email,
-  }) async {
-    await _supabase.auth.resetPasswordForEmail(
-      email.trim(),
-    );
+  Future<void> resetPassword({required String email}) async {
+    await _supabase.auth.resetPasswordForEmail(email.trim());
   }
 }

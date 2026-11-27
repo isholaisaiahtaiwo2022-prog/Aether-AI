@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
-
+import 'package:testing/features/chat/presentations/screens/settings_screen.dart';
 import 'package:testing/core/theme/app_theme.dart';
 // import 'package:testing/features/chat/presentations/screens/widgets/animated_orb.dart';
 import 'package:testing/features/chat/data/repositories/chat_repository.dart';
@@ -403,9 +403,15 @@ class _ChatScreenState extends State<ChatScreen> {
             ListTile(
               leading: const Icon(Icons.settings_outlined),
               title: const Text('Settings'),
-
               onTap: () {
                 Navigator.pop(context);
+
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const SettingsScreen(),
+                  ),
+                );
               },
             ),
           ],

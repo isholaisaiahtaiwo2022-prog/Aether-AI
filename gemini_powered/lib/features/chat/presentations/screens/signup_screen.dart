@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -18,6 +17,7 @@ class _SignupScreenState extends State<SignupScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
+  final _fullNameController = TextEditingController();
 
   bool _isLoading = false;
   bool _obscurePassword = true;
@@ -29,6 +29,7 @@ class _SignupScreenState extends State<SignupScreen> {
   void dispose() {
     _emailController.dispose();
     _passwordController.dispose();
+    _fullNameController.dispose();
     _confirmPasswordController.dispose();
     super.dispose();
   }
@@ -38,9 +39,7 @@ class _SignupScreenState extends State<SignupScreen> {
 
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(content: Text(message)),
-      );
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _signUp() async {
@@ -52,6 +51,7 @@ class _SignupScreenState extends State<SignupScreen> {
       final response = await _authService.signUp(
         email: _emailController.text.trim(),
         password: _passwordController.text,
+        fullName: _fullNameController.text.trim(),
       );
 
       if (!mounted) return;
@@ -88,14 +88,42 @@ class _SignupScreenState extends State<SignupScreen> {
                 children: [
                   const SizedBox(height: 35),
 
+                  const Text(
+                    'Full name',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+
+                  const SizedBox(height: 10),
+
+                  TextFormField(
+                    controller: _fullNameController,
+                    keyboardType: TextInputType.name,
+                    textCapitalization: TextCapitalization.words,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const [AutofillHints.name],
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) {
+                        return 'Please enter your full name.';
+                      }
+
+                      if (value.trim().length < 2) {
+                        return 'Please enter a valid name.';
+                      }
+
+                      return null;
+                    },
+                    decoration: const InputDecoration(
+                      hintText: 'Enter your full name',
+                      prefixIcon: Icon(Icons.person_outline),
+                    ),
+                  ),
+
+                  const SizedBox(height: 24),
+
                   Center(
                     child: Column(
                       children: [
-                        Icon(
-                          Icons.auto_awesome,
-                          size: 42,
-                          color: _accentColor,
-                        ),
+                        Icon(Icons.auto_awesome, size: 42, color: _accentColor),
                         const SizedBox(height: 12),
                         const Text(
                           'AETHER AI',
@@ -122,20 +150,14 @@ class _SignupScreenState extends State<SignupScreen> {
 
                   const Text(
                     'Create your account',
-                    style: TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
-                    ),
+                    style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
                   ),
 
                   const SizedBox(height: 10),
 
                   const Text(
                     'Join Aether and start your AI journey.',
-                    style: TextStyle(
-                      color: Colors.grey,
-                      fontSize: 14,
-                    ),
+                    style: TextStyle(color: Colors.grey, fontSize: 14),
                   ),
 
                   const SizedBox(height: 35),
@@ -245,8 +267,7 @@ class _SignupScreenState extends State<SignupScreen> {
                       suffixIcon: IconButton(
                         onPressed: () {
                           setState(() {
-                            _obscureConfirmPassword =
-                                !_obscureConfirmPassword;
+                            _obscureConfirmPassword = !_obscureConfirmPassword;
                           });
                         },
                         icon: Icon(
@@ -268,8 +289,9 @@ class _SignupScreenState extends State<SignupScreen> {
                       style: ElevatedButton.styleFrom(
                         backgroundColor: _accentColor,
                         foregroundColor: Colors.white,
-                        disabledBackgroundColor:
-                            _accentColor.withValues(alpha: 0.5),
+                        disabledBackgroundColor: _accentColor.withValues(
+                          alpha: 0.5,
+                        ),
                         elevation: 0,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(16),
