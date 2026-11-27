@@ -1,7 +1,23 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:testing/features/chat/data/repositories/services/auth_service.dart';
+
+// Automatically converts email input to lowercase.
+class LowercaseTextFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    return newValue.copyWith(
+      text: newValue.text.toLowerCase(),
+      selection: newValue.selection,
+      composing: TextRange.empty,
+    );
+  }
+}
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
@@ -74,6 +90,29 @@ class _SignupScreenState extends State<SignupScreen> {
     }
   }
 
+  bool get _hasMinLength => _passwordController.text.length >= 8;
+
+  bool get _hasUppercase => RegExp(r'[A-Z]').hasMatch(_passwordController.text);
+
+  bool get _hasLowercase => RegExp(r'[a-z]').hasMatch(_passwordController.text);
+
+  bool get _hasNumber => RegExp(r'[0-9]').hasMatch(_passwordController.text);
+
+  bool get _hasSpecialCharacter =>
+      RegExp(r'[^A-Za-z0-9]').hasMatch(_passwordController.text);
+
+  int get _passwordStrength {
+    return [
+      _hasMinLength,
+      _hasUppercase,
+      _hasLowercase,
+      _hasNumber,
+      _hasSpecialCharacter,
+    ].where((requirement) => requirement).length;
+  }
+
+  bool get _isPasswordStrong => _passwordStrength == 5;
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -87,38 +126,6 @@ class _SignupScreenState extends State<SignupScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const SizedBox(height: 35),
-
-                  const Text(
-                    'Full name',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-
-                  const SizedBox(height: 10),
-
-                  TextFormField(
-                    controller: _fullNameController,
-                    keyboardType: TextInputType.name,
-                    textCapitalization: TextCapitalization.words,
-                    textInputAction: TextInputAction.next,
-                    autofillHints: const [AutofillHints.name],
-                    validator: (value) {
-                      if (value == null || value.trim().isEmpty) {
-                        return 'Please enter your full name.';
-                      }
-
-                      if (value.trim().length < 2) {
-                        return 'Please enter a valid name.';
-                      }
-
-                      return null;
-                    },
-                    decoration: const InputDecoration(
-                      hintText: 'Enter your full name',
-                      prefixIcon: Icon(Icons.person_outline),
-                    ),
-                  ),
-
-                  const SizedBox(height: 24),
 
                   Center(
                     child: Column(
@@ -163,6 +170,38 @@ class _SignupScreenState extends State<SignupScreen> {
                   const SizedBox(height: 35),
 
                   const Text(
+                    'Full name',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+
+                  const SizedBox(height: 10),
+
+                  TextFormField(
+                    controller: _fullNameController,
+                    keyboardType: TextInputType.name,
+                    textCapitalization: TextCapitalization.words,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const [AutofillHints.name],
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) {
+                        return 'Please enter your full name.';
+                      }
+
+                      if (value.trim().length < 2) {
+                        return 'Please enter a valid name.';
+                      }
+
+                      return null;
+                    },
+                    decoration: const InputDecoration(
+                      hintText: 'Enter your full name',
+                      prefixIcon: Icon(Icons.person_outline),
+                    ),
+                  ),
+
+                  const SizedBox(height: 24),
+
+                  const Text(
                     'Email address',
                     style: TextStyle(fontWeight: FontWeight.w600),
                   ),
@@ -171,6 +210,7 @@ class _SignupScreenState extends State<SignupScreen> {
 
                   TextFormField(
                     controller: _emailController,
+                    inputFormatters: [LowercaseTextFormatter()],
                     keyboardType: TextInputType.emailAddress,
                     textInputAction: TextInputAction.next,
                     autofillHints: const [AutofillHints.email],
@@ -204,6 +244,9 @@ class _SignupScreenState extends State<SignupScreen> {
 
                   TextFormField(
                     controller: _passwordController,
+                    onChanged: (_) {
+                      setState(() {});
+                    },
                     obscureText: _obscurePassword,
                     textInputAction: TextInputAction.next,
                     autofillHints: const [AutofillHints.newPassword],
@@ -235,6 +278,64 @@ class _SignupScreenState extends State<SignupScreen> {
                       ),
                     ),
                   ),
+
+                  const SizedBox(height: 10),
+
+                  // Password strength indicator
+                  if (_passwordController.text.isNotEmpty) ...[
+                    LinearProgressIndicator(
+                      value: _passwordStrength / 5,
+                      minHeight: 6,
+                      borderRadius: BorderRadius.circular(10),
+                      backgroundColor: Colors.grey.shade300,
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        _isPasswordStrong
+                            ? Colors.green
+                            : _passwordStrength >= 3
+                            ? Colors.amber
+                            : Colors.red,
+                      ),
+                    ),
+
+                    const SizedBox(height: 8),
+
+                    Text(
+                      _isPasswordStrong
+                          ? 'Strong password'
+                          : _passwordStrength >= 3
+                          ? 'Moderate password'
+                          : 'Weak password',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: _isPasswordStrong
+                            ? Colors.green
+                            : _passwordStrength >= 3
+                            ? Colors.amber
+                            : Colors.red,
+                      ),
+                    ),
+
+                    const SizedBox(height: 8),
+
+                    _buildPasswordRequirement(
+                      'At least 8 characters',
+                      _hasMinLength,
+                    ),
+                    _buildPasswordRequirement(
+                      'One uppercase letter (A–Z)',
+                      _hasUppercase,
+                    ),
+                    _buildPasswordRequirement(
+                      'One lowercase letter (a–z)',
+                      _hasLowercase,
+                    ),
+                    _buildPasswordRequirement('One number (0–9)', _hasNumber),
+                    _buildPasswordRequirement(
+                      'One special character (!@#\$)',
+                      _hasSpecialCharacter,
+                    ),
+                  ],
 
                   const SizedBox(height: 24),
 
@@ -350,4 +451,27 @@ class _SignupScreenState extends State<SignupScreen> {
       ),
     );
   }
+}
+
+Widget _buildPasswordRequirement(String text, bool isMet) {
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 4),
+    child: Row(
+      children: [
+        Icon(
+          isMet ? Icons.check_circle : Icons.circle_outlined,
+          size: 16,
+          color: isMet ? Colors.green : Colors.grey,
+        ),
+        const SizedBox(width: 8),
+        Text(
+          text,
+          style: TextStyle(
+            fontSize: 12,
+            color: isMet ? Colors.green : Colors.grey,
+          ),
+        ),
+      ],
+    ),
+  );
 }
