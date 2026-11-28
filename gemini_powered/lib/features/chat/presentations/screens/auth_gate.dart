@@ -35,7 +35,7 @@ class AuthGate extends StatelessWidget {
         final session = snapshot.data?.session ?? supabase.auth.currentSession;
 
         if (session != null) {
-          return const ChatScreen();
+          return ChatScreen(key: ValueKey(session.user.id));
         }
 
         return const LoginScreen();

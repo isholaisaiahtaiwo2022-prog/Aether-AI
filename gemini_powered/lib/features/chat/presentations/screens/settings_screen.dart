@@ -1,6 +1,8 @@
 
 import 'package:flutter/material.dart';
+
 import 'package:testing/features/chat/data/repositories/services/auth_service.dart';
+import 'package:testing/features/chat/data/repositories/services/profile_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -11,8 +13,23 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final AuthService _authService = AuthService();
+  final ProfileService _profileService = ProfileService();
 
   bool _isLoggingOut = false;
+
+  late Future<Map<String, dynamic>?> _profileFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _profileFuture = _profileService.getProfile();
+  }
+
+  Future<void> _refreshProfile() async {
+    setState(() {
+      _profileFuture = _profileService.getProfile();
+    });
+  }
 
   Future<void> _logout() async {
     setState(() {
@@ -80,14 +97,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const ListTile(
-            leading: Icon(Icons.person_outline),
-            title: Text('Account'),
-            subtitle: Text('Manage your Aether AI account'),
+          FutureBuilder<Map<String, dynamic>?>(
+            future: _profileFuture,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return const ListTile(
+                  leading: Icon(Icons.person_outline),
+                  title: Text('Account'),
+                  subtitle: Text('Loading profile...'),
+                  trailing: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                    ),
+                  ),
+                );
+              }
+
+              if (snapshot.hasError) {
+                return ListTile(
+                  leading: const Icon(Icons.person_outline),
+                  title: const Text('Account'),
+                  subtitle: const Text('Unable to load profile'),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.refresh),
+                    onPressed: _refreshProfile,
+                  ),
+                );
+              }
+
+              final profile = snapshot.data;
+
+              final displayName =
+                  profile?['display_name'] as String? ??
+                      'No name available';
+
+              return ListTile(
+                leading: const Icon(Icons.person_outline),
+                title: Text(displayName),
+                subtitle: const Text('Your Aether AI account'),
+              );
+            },
           ),
+
           const Divider(),
+
           ListTile(
-            leading: const Icon(Icons.logout, color: Colors.red),
+            leading: const Icon(
+              Icons.logout,
+              color: Colors.red,
+            ),
             title: const Text(
               'Log out',
               style: TextStyle(color: Colors.red),
@@ -97,7 +157,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ? const SizedBox(
                     width: 20,
                     height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                    ),
                   )
                 : null,
             onTap: _isLoggingOut ? null : _confirmLogout,

@@ -1,30 +1,89 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:testing/main.dart';
+import 'package:testing/core/database/app_database.dart';
+import 'package:testing/core/theme/app_theme.dart';
+import 'package:testing/features/chat/data/repositories/chat_repository.dart';
+import 'package:testing/features/chat/domain/models/chat_conversation.dart';
+import 'package:testing/features/chat/presentations/screens/chat_screen.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets(
+    'ChatScreen scopes visible history per authenticated user and restores on re-login',
+    (WidgetTester tester) async {
+      final database = AppDatabase(NativeDatabase.memory());
+      addTearDown(() async => database.close());
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+      String? activeUserId = 'user-a';
+      final repository = ChatRepository(
+        appDatabase: database,
+        currentUserIdProvider: () => activeUserId,
+      );
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+      final now = DateTime.utc(2026, 11, 28, 5, 0, 0);
+      await repository.createConversation(
+        ChatConversation(
+          id: 'conv-user-a',
+          title: 'User A Private Topic',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
-  });
+      // Render ChatScreen for User A.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: ChatScreen(
+            key: ValueKey(activeUserId),
+            chatRepository: repository,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+
+      await tester.tap(find.byTooltip('Chat history'));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('User A Private Topic'), findsOneWidget);
+
+      // Switch to User B (simulating logout + login with another account).
+      activeUserId = 'user-b';
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: ChatScreen(
+            key: ValueKey(activeUserId),
+            chatRepository: repository,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+
+      await tester.tap(find.byTooltip('Chat history'));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('User A Private Topic'), findsNothing);
+      expect(find.text('Your conversations will appear here.'), findsOneWidget);
+
+      // Log back in as User A.
+      activeUserId = 'user-a';
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: ChatScreen(
+            key: ValueKey(activeUserId),
+            chatRepository: repository,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+
+      await tester.tap(find.byTooltip('Chat history'));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('User A Private Topic'), findsOneWidget);
+    },
+  );
 }

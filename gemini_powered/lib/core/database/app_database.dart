@@ -1,4 +1,3 @@
-
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:flutter/foundation.dart';
@@ -10,25 +9,36 @@ import 'tables.dart';
 
 part 'app_database.g.dart';
 
-@DriftDatabase(
-  tables: [
-    Conversations,
-    Messages,
-  ],
-)
+@DriftDatabase(tables: [Conversations, Messages])
 class AppDatabase extends _$AppDatabase {
-  AppDatabase() : super(_openConnection());
+  AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
+
   static final AppDatabase instance = AppDatabase();
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-        beforeOpen: (details) async {
-          await customStatement('PRAGMA foreign_keys = ON');
-        },
-      );
+    onCreate: (Migrator m) async {
+      await m.createAll();
+    },
+    onUpgrade: (Migrator m, int from, int to) async {
+      if (from < 2) {
+        await m.addColumn(conversations, conversations.userId);
+        await m.addColumn(conversations, conversations.syncStatus);
+        await m.addColumn(conversations, conversations.syncedAt);
+        await m.addColumn(conversations, conversations.deletedAt);
+        await m.addColumn(messages, messages.syncStatus);
+        await m.addColumn(messages, messages.syncedAt);
+        await m.addColumn(messages, messages.deletedAt);
+        await m.createIndex(idxConversationsUserId);
+      }
+    },
+    beforeOpen: (details) async {
+      await customStatement('PRAGMA foreign_keys = ON');
+    },
+  );
 }
 
 QueryExecutor _openConnection() {
@@ -42,19 +52,13 @@ QueryExecutor _openConnection() {
             defaultTargetPlatform == TargetPlatform.iOS) {
           final databaseDirectory = await getDatabasesPath();
 
-          return p.join(
-            databaseDirectory,
-            'aether_ai.db',
-          );
+          return p.join(databaseDirectory, 'aether_ai.db');
         }
 
         // Use application support storage on desktop.
         final directory = await getApplicationSupportDirectory();
 
-        return p.join(
-          directory.path,
-          'aether_ai.db',
-        );
+        return p.join(directory.path, 'aether_ai.db');
       },
     ),
 

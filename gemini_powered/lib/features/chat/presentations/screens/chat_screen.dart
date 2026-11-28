@@ -8,7 +8,9 @@ import 'package:testing/features/chat/domain/models/chat_conversation.dart';
 import 'package:testing/features/chat/domain/models/chat_message.dart';
 
 class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key});
+  final ChatRepository? chatRepository;
+
+  const ChatScreen({super.key, this.chatRepository});
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -21,7 +23,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
   final Uuid _uuid = const Uuid();
 
-  final ChatRepository _chatRepository = ChatRepository();
+  late final ChatRepository _chatRepository =
+      widget.chatRepository ?? ChatRepository();
 
   final List<ChatMessage> _messages = [];
 
@@ -77,7 +80,7 @@ class _ChatScreenState extends State<ChatScreen> {
     });
 
     try {
-      final now = DateTime.now();
+      final now = DateTime.now().toUtc();
 
       // Create a conversation if one is not currently active.
       if (_currentConversationId == null) {
