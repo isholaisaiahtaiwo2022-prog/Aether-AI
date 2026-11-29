@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:testing/core/theme/app_theme.dart';
+import 'package:testing/core/validation/auth_validators.dart';
 import 'package:testing/features/chat/presentations/screens/signup_screen.dart';
 
 import 'package:testing/features/chat/data/repositories/services/auth_service.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  final AuthService? authService;
+
+  const LoginScreen({super.key, this.authService});
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -14,7 +18,7 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen>
     with SingleTickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
-  final _authService = AuthService();
+  late final AuthService _authService = widget.authService ?? AuthService();
 
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
@@ -25,7 +29,10 @@ class _LoginScreenState extends State<LoginScreen>
 
   bool _isLoading = false;
   bool _isGoogleLoading = false;
+  bool _isResettingPassword = false;
   bool _obscurePassword = true;
+
+  bool get _isBusy => _isLoading || _isGoogleLoading || _isResettingPassword;
 
   @override
   void initState() {
@@ -115,12 +122,16 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Future<void> _resetPassword() async {
+    if (_isBusy) return;
+
     final email = _emailController.text.trim();
 
-    if (email.isEmpty || !email.contains('@')) {
-      _showMessage('Enter your email address first.');
+    if (!AuthValidators.isValidEmail(email)) {
+      _showMessage('Enter a valid email address first.');
       return;
     }
+
+    setState(() => _isResettingPassword = true);
 
     try {
       await _authService.resetPassword(email: email);
@@ -129,6 +140,10 @@ class _LoginScreenState extends State<LoginScreen>
       _showMessage(error.message);
     } catch (error) {
       _showMessage('Could not send password reset instructions.');
+    } finally {
+      if (mounted) {
+        setState(() => _isResettingPassword = false);
+      }
     }
   }
 
@@ -205,19 +220,7 @@ class _LoginScreenState extends State<LoginScreen>
                         keyboardType: TextInputType.emailAddress,
                         textInputAction: TextInputAction.next,
                         autofillHints: const [AutofillHints.email],
-                        validator: (value) {
-                          if (value == null || value.trim().isEmpty) {
-                            return 'Please enter your email address.';
-                          }
-
-                          if (!RegExp(
-                            r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
-                          ).hasMatch(value.trim())) {
-                            return 'Enter a valid email address.';
-                          }
-
-                          return null;
-                        },
+                        validator: AuthValidators.validateEmail,
                         decoration: const InputDecoration(
                           hintText: 'Enter your email address',
                           prefixIcon: Icon(Icons.email_outlined),
@@ -238,7 +241,9 @@ class _LoginScreenState extends State<LoginScreen>
                         obscureText: _obscurePassword,
                         textInputAction: TextInputAction.done,
                         autofillHints: const [AutofillHints.password],
-                        onFieldSubmitted: (_) => _signIn(),
+                        onFieldSubmitted: (_) {
+                          if (!_isBusy) _signIn();
+                        },
                         validator: (value) {
                           if (value == null || value.isEmpty) {
                             return 'Please enter your password.';
@@ -269,8 +274,16 @@ class _LoginScreenState extends State<LoginScreen>
                       Align(
                         alignment: Alignment.centerRight,
                         child: TextButton(
-                          onPressed: _isLoading ? null : _resetPassword,
-                          child: const Text('Forgot password?'),
+                          onPressed: _isBusy ? null : _resetPassword,
+                          child: _isResettingPassword
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Text('Forgot password?'),
                         ),
                       ),
 
@@ -280,15 +293,12 @@ class _LoginScreenState extends State<LoginScreen>
                         width: double.infinity,
                         height: 56,
                         child: ElevatedButton(
-                          onPressed: (_isLoading || _isGoogleLoading)
-                              ? null
-                              : _signIn,
+                          onPressed: _isBusy ? null : _signIn,
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFFFF8A3D),
+                            backgroundColor: AppTheme.primary,
                             foregroundColor: Colors.white,
-                            disabledBackgroundColor: const Color(
-                              0xFFFF8A3D,
-                            ).withValues(alpha: 0.5),
+                            disabledBackgroundColor: AppTheme.primary
+                                .withValues(alpha: 0.5),
                             elevation: 0,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(16),
@@ -338,9 +348,7 @@ class _LoginScreenState extends State<LoginScreen>
                         width: double.infinity,
                         height: 56,
                         child: OutlinedButton(
-                          onPressed: (_isLoading || _isGoogleLoading)
-                              ? null
-                              : _signInWithGoogle,
+                          onPressed: _isBusy ? null : _signInWithGoogle,
                           style: OutlinedButton.styleFrom(
                             foregroundColor: Colors.white,
                             side: const BorderSide(color: Colors.white24),
@@ -380,14 +388,15 @@ class _LoginScreenState extends State<LoginScreen>
 
                       Center(
                         child: TextButton(
-                          onPressed: (_isLoading || _isGoogleLoading)
+                          onPressed: _isBusy
                               ? null
                               : () {
                                   Navigator.push(
                                     context,
                                     MaterialPageRoute(
-                                      builder: (context) =>
-                                          const SignupScreen(),
+                                      builder: (context) => SignupScreen(
+                                        authService: widget.authService,
+                                      ),
                                     ),
                                   );
                                 },

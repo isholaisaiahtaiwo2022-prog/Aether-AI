@@ -16,7 +16,7 @@ class AppDatabase extends _$AppDatabase {
   static final AppDatabase instance = AppDatabase();
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -33,6 +33,14 @@ class AppDatabase extends _$AppDatabase {
         await m.addColumn(messages, messages.syncedAt);
         await m.addColumn(messages, messages.deletedAt);
         await m.createIndex(idxConversationsUserId);
+      }
+      if (from < 3) {
+        // Ensure ON DELETE CASCADE fires during upgrade before discarding
+        // pre-v2 unowned conversations whose owner could not be established.
+        await customStatement('PRAGMA foreign_keys = ON');
+        await (delete(
+          conversations,
+        )..where((table) => table.userId.isNull())).go();
       }
     },
     beforeOpen: (details) async {

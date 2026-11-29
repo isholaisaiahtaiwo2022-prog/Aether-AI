@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 
 import 'package:testing/features/chat/data/repositories/services/auth_service.dart';
@@ -46,11 +45,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (error) {
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Unable to log out: $error'),
-        ),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Unable to log out: $error')));
     } finally {
       if (mounted) {
         setState(() {
@@ -66,9 +63,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (dialogContext) {
         return AlertDialog(
           title: const Text('Log out?'),
-          content: const Text(
-            'Are you sure you want to log out of Aether AI?',
-          ),
+          content: const Text('Are you sure you want to log out of Aether AI?'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
@@ -91,9 +86,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Settings'),
-      ),
+      appBar: AppBar(title: const Text('Settings')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -108,9 +101,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   trailing: SizedBox(
                     width: 20,
                     height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                    ),
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                 );
               }
@@ -130,8 +121,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               final profile = snapshot.data;
 
               final displayName =
-                  profile?['display_name'] as String? ??
-                      'No name available';
+                  profile?['display_name'] as String? ?? 'No name available';
 
               return ListTile(
                 leading: const Icon(Icons.person_outline),
@@ -144,22 +134,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const Divider(),
 
           ListTile(
-            leading: const Icon(
-              Icons.logout,
-              color: Colors.red,
-            ),
-            title: const Text(
-              'Log out',
-              style: TextStyle(color: Colors.red),
-            ),
+            leading: const Icon(Icons.logout, color: Colors.red),
+            title: const Text('Log out', style: TextStyle(color: Colors.red)),
             subtitle: const Text('Sign out of your account'),
             trailing: _isLoggingOut
                 ? const SizedBox(
                     width: 20,
                     height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                    ),
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : null,
             onTap: _isLoggingOut ? null : _confirmLogout,

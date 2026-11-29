@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'package:testing/core/theme/app_theme.dart';
+import 'package:testing/core/validation/auth_validators.dart';
 import 'package:testing/features/chat/data/repositories/services/auth_service.dart';
+import 'package:testing/features/chat/presentations/widgets/password_strength_section.dart';
 
 // Automatically converts email input to lowercase.
 class LowercaseTextFormatter extends TextInputFormatter {
@@ -20,7 +23,9 @@ class LowercaseTextFormatter extends TextInputFormatter {
 }
 
 class SignupScreen extends StatefulWidget {
-  const SignupScreen({super.key});
+  final AuthService? authService;
+
+  const SignupScreen({super.key, this.authService});
 
   @override
   State<SignupScreen> createState() => _SignupScreenState();
@@ -28,7 +33,7 @@ class SignupScreen extends StatefulWidget {
 
 class _SignupScreenState extends State<SignupScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _authService = AuthService();
+  late final AuthService _authService = widget.authService ?? AuthService();
 
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
@@ -40,8 +45,6 @@ class _SignupScreenState extends State<SignupScreen> {
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
 
-  static const Color _accentColor = Color(0xFFFF8A3D);
-
   @override
   void dispose() {
     _emailController.dispose();
@@ -51,22 +54,34 @@ class _SignupScreenState extends State<SignupScreen> {
     super.dispose();
   }
 
-  void _showMessage(String message) {
+  void _showMessage(String message, {SnackBarAction? action}) {
     if (!mounted) return;
 
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+      ..showSnackBar(SnackBar(content: Text(message), action: action));
+  }
+
+  Future<void> _resendVerificationEmail(String email) async {
+    try {
+      await _authService.resendVerificationEmail(email: email);
+      _showMessage('Verification email resent.');
+    } on AuthException catch (error) {
+      _showMessage(error.message);
+    } catch (_) {
+      _showMessage('Could not resend verification email.');
+    }
   }
 
   Future<void> _signUp() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!_formKey.currentState!.validate() || _isLoading) return;
 
     setState(() => _isLoading = true);
 
     try {
+      final email = _emailController.text.trim();
       final response = await _authService.signUp(
-        email: _emailController.text.trim(),
+        email: email,
         password: _passwordController.text,
         fullName: _fullNameController.text.trim(),
       );
@@ -76,9 +91,14 @@ class _SignupScreenState extends State<SignupScreen> {
       if (response.session == null) {
         _showMessage(
           'Account created! Please check your email to verify your account.',
+          action: SnackBarAction(
+            label: 'Resend',
+            onPressed: () => _resendVerificationEmail(email),
+          ),
         );
       } else {
         _showMessage('Account created successfully!');
+        Navigator.of(context).popUntil((route) => route.isFirst);
       }
     } on AuthException catch (error) {
       _showMessage(error.message);
@@ -90,29 +110,6 @@ class _SignupScreenState extends State<SignupScreen> {
       }
     }
   }
-
-  bool get _hasMinLength => _passwordController.text.length >= 8;
-
-  bool get _hasUppercase => RegExp(r'[A-Z]').hasMatch(_passwordController.text);
-
-  bool get _hasLowercase => RegExp(r'[a-z]').hasMatch(_passwordController.text);
-
-  bool get _hasNumber => RegExp(r'[0-9]').hasMatch(_passwordController.text);
-
-  bool get _hasSpecialCharacter =>
-      RegExp(r'[^A-Za-z0-9]').hasMatch(_passwordController.text);
-
-  int get _passwordStrength {
-    return [
-      _hasMinLength,
-      _hasUppercase,
-      _hasLowercase,
-      _hasNumber,
-      _hasSpecialCharacter,
-    ].where((requirement) => requirement).length;
-  }
-
-  bool get _isPasswordStrong => _passwordStrength == 5;
 
   @override
   Widget build(BuildContext context) {
@@ -131,7 +128,11 @@ class _SignupScreenState extends State<SignupScreen> {
                   Center(
                     child: Column(
                       children: [
-                        Icon(Icons.auto_awesome, size: 42, color: _accentColor),
+                        Icon(
+                          Icons.auto_awesome,
+                          size: 42,
+                          color: AppTheme.primary,
+                        ),
                         const SizedBox(height: 12),
                         const Text(
                           'AETHER AI',
@@ -183,17 +184,7 @@ class _SignupScreenState extends State<SignupScreen> {
                     textCapitalization: TextCapitalization.words,
                     textInputAction: TextInputAction.next,
                     autofillHints: const [AutofillHints.name],
-                    validator: (value) {
-                      if (value == null || value.trim().isEmpty) {
-                        return 'Please enter your full name.';
-                      }
-
-                      if (value.trim().length < 2) {
-                        return 'Please enter a valid name.';
-                      }
-
-                      return null;
-                    },
+                    validator: AuthValidators.validateFullName,
                     decoration: const InputDecoration(
                       hintText: 'Enter your full name',
                       prefixIcon: Icon(Icons.person_outline),
@@ -215,19 +206,7 @@ class _SignupScreenState extends State<SignupScreen> {
                     keyboardType: TextInputType.emailAddress,
                     textInputAction: TextInputAction.next,
                     autofillHints: const [AutofillHints.email],
-                    validator: (value) {
-                      if (value == null || value.trim().isEmpty) {
-                        return 'Please enter your email address.';
-                      }
-
-                      if (!RegExp(
-                        r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
-                      ).hasMatch(value.trim())) {
-                        return 'Enter a valid email address.';
-                      }
-
-                      return null;
-                    },
+                    validator: AuthValidators.validateEmail,
                     decoration: const InputDecoration(
                       hintText: 'Enter your email address',
                       prefixIcon: Icon(Icons.email_outlined),
@@ -252,17 +231,7 @@ class _SignupScreenState extends State<SignupScreen> {
                     obscureText: _obscurePassword,
                     textInputAction: TextInputAction.next,
                     autofillHints: const [AutofillHints.newPassword],
-                    validator: (value) {
-                      if (value == null || value.isEmpty) {
-                        return 'Please enter a password';
-                      }
-
-                      if (!_isPasswordStrong) {
-                        return 'Your password does not meet all the requirements';
-                      }
-
-                      return null;
-                    },
+                    validator: AuthValidators.validateNewPassword,
                     decoration: InputDecoration(
                       hintText: 'Create a password',
                       prefixIcon: const Icon(Icons.lock_outline),
@@ -284,60 +253,7 @@ class _SignupScreenState extends State<SignupScreen> {
                   const SizedBox(height: 10),
 
                   // Password strength indicator
-                  if (_passwordController.text.isNotEmpty) ...[
-                    LinearProgressIndicator(
-                      value: _passwordStrength / 5,
-                      minHeight: 6,
-                      borderRadius: BorderRadius.circular(10),
-                      backgroundColor: Colors.grey.shade300,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        _isPasswordStrong
-                            ? Colors.green
-                            : _passwordStrength >= 3
-                            ? Colors.amber
-                            : Colors.red,
-                      ),
-                    ),
-
-                    const SizedBox(height: 8),
-
-                    Text(
-                      _isPasswordStrong
-                          ? 'Strong password'
-                          : _passwordStrength >= 3
-                          ? 'Moderate password'
-                          : 'Weak password',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: _isPasswordStrong
-                            ? Colors.green
-                            : _passwordStrength >= 3
-                            ? Colors.amber
-                            : Colors.red,
-                      ),
-                    ),
-
-                    const SizedBox(height: 8),
-
-                    _buildPasswordRequirement(
-                      'At least 8 characters',
-                      _hasMinLength,
-                    ),
-                    _buildPasswordRequirement(
-                      'One uppercase letter (A–Z)',
-                      _hasUppercase,
-                    ),
-                    _buildPasswordRequirement(
-                      'One lowercase letter (a–z)',
-                      _hasLowercase,
-                    ),
-                    _buildPasswordRequirement('One number (0–9)', _hasNumber),
-                    _buildPasswordRequirement(
-                      'One special character (!@#\$)',
-                      _hasSpecialCharacter,
-                    ),
-                  ],
+                  PasswordStrengthSection(password: _passwordController.text),
 
                   const SizedBox(height: 24),
 
@@ -354,17 +270,11 @@ class _SignupScreenState extends State<SignupScreen> {
                     obscureText: _obscureConfirmPassword,
                     textInputAction: TextInputAction.done,
                     onFieldSubmitted: (_) => _signUp(),
-                    validator: (value) {
-                      if (value == null || value.isEmpty) {
-                        return 'Please confirm your password.';
-                      }
-
-                      if (value != _passwordController.text) {
-                        return 'Passwords do not match.';
-                      }
-
-                      return null;
-                    },
+                    validator: (value) =>
+                        AuthValidators.validateConfirmPassword(
+                          value,
+                          _passwordController.text,
+                        ),
                     decoration: InputDecoration(
                       hintText: 'Confirm your password',
                       prefixIcon: const Icon(Icons.lock_outline),
@@ -391,9 +301,9 @@ class _SignupScreenState extends State<SignupScreen> {
                     child: ElevatedButton(
                       onPressed: _isLoading ? null : _signUp,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: _accentColor,
+                        backgroundColor: AppTheme.primary,
                         foregroundColor: Colors.white,
-                        disabledBackgroundColor: _accentColor.withValues(
+                        disabledBackgroundColor: AppTheme.primary.withValues(
                           alpha: 0.5,
                         ),
                         elevation: 0,
@@ -435,7 +345,7 @@ class _SignupScreenState extends State<SignupScreen> {
                             TextSpan(
                               text: 'Sign In',
                               style: TextStyle(
-                                color: _accentColor,
+                                color: AppTheme.primary,
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
@@ -454,27 +364,4 @@ class _SignupScreenState extends State<SignupScreen> {
       ),
     );
   }
-}
-
-Widget _buildPasswordRequirement(String text, bool isMet) {
-  return Padding(
-    padding: const EdgeInsets.only(bottom: 4),
-    child: Row(
-      children: [
-        Icon(
-          isMet ? Icons.check_circle : Icons.circle_outlined,
-          size: 16,
-          color: isMet ? Colors.green : Colors.grey,
-        ),
-        const SizedBox(width: 8),
-        Text(
-          text,
-          style: TextStyle(
-            fontSize: 12,
-            color: isMet ? Colors.green : Colors.grey,
-          ),
-        ),
-      ],
-    ),
-  );
 }

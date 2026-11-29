@@ -1,14 +1,6 @@
+enum MessageRole { user, assistant }
 
-enum MessageRole {
-  user,
-  assistant,
-}
-
-enum MessageStatus {
-  pending,
-  sent,
-  failed,
-}
+enum MessageStatus { pending, sent, failed }
 
 class ChatMessage {
   final String id;
@@ -49,10 +41,7 @@ class ChatMessage {
     );
   }
 
-  ChatMessage copyWith({
-    String? content,
-    MessageStatus? status,
-  }) {
+  ChatMessage copyWith({String? content, MessageStatus? status}) {
     return ChatMessage(
       id: id,
       content: content ?? this.content,

@@ -48,6 +48,55 @@ class _LegacyV1Database extends GeneratedDatabase {
   );
 }
 
+class _LegacyV2Database extends GeneratedDatabase {
+  _LegacyV2Database(super.executor);
+
+  @override
+  int get schemaVersion => 2;
+
+  @override
+  Iterable<TableInfo<Table, Object?>> get allTables => const [];
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+    onCreate: (Migrator m) async {
+      await customStatement('''
+        CREATE TABLE conversations (
+          id TEXT NOT NULL PRIMARY KEY,
+          user_id TEXT NULL,
+          title TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          sync_status TEXT NOT NULL DEFAULT 'pending',
+          synced_at TEXT NULL,
+          deleted_at TEXT NULL
+        )
+      ''');
+
+      await customStatement('''
+        CREATE TABLE messages (
+          id TEXT NOT NULL PRIMARY KEY,
+          conversation_id TEXT NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+          content TEXT NOT NULL,
+          role TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          status TEXT NOT NULL,
+          sync_status TEXT NOT NULL DEFAULT 'pending',
+          synced_at TEXT NULL,
+          deleted_at TEXT NULL
+        )
+      ''');
+
+      await customStatement('''
+        CREATE INDEX idx_conversations_user_id ON conversations (user_id)
+      ''');
+      await customStatement('''
+        CREATE INDEX idx_messages_conversation_id ON messages (conversation_id)
+      ''');
+    },
+  );
+}
+
 void main() {
   group('ChatRepository local user isolation', () {
     late AppDatabase database;
@@ -300,7 +349,7 @@ void main() {
     );
   });
 
-  group('Database v1 -> v2 migration', () {
+  group('Database migrations (v1/v2 -> v3)', () {
     late Directory tempDir;
 
     setUp(() async {
@@ -314,9 +363,9 @@ void main() {
     });
 
     test(
-      'preserves legacy rows unowned without deleting or assigning to first user',
+      'v1 -> v3 adds user_id/sync schema, creates index, and discards unowned legacy rows',
       () async {
-        final dbFile = File('${tempDir.path}/aether_ai_test.db');
+        final dbFile = File('${tempDir.path}/aether_ai_v1_to_v3.db');
 
         // 1. Seed a v1 database without user_id or sync columns.
         final v1Db = _LegacyV1Database(NativeDatabase(dbFile));
@@ -348,77 +397,41 @@ void main() {
         );
         await v1Db.close();
 
-        // 2. Open with v2 AppDatabase and trigger migration.
-        final v2Db = AppDatabase(NativeDatabase(dbFile));
-        addTearDown(() async => v2Db.close());
+        // 2. Open with v3 AppDatabase and trigger v1 -> v3 migration.
+        final v3Db = AppDatabase(NativeDatabase(dbFile));
+        addTearDown(() async => v3Db.close());
 
-        final versionRows = await v2Db
+        final versionRows = await v3Db
             .customSelect('PRAGMA user_version')
             .get();
-        expect(versionRows.single.read<int>('user_version'), 2);
-
-        // Verify legacy conversation survived with user_id = NULL.
-        final convRows = await v2Db
-            .customSelect(
-              'SELECT * FROM conversations WHERE id = ?',
-              variables: [Variable.withString('legacy-conv-1')],
-            )
-            .get();
-        expect(convRows, hasLength(1));
-        expect(convRows.single.read<String>('title'), 'Legacy Conversation');
-        expect(convRows.single.readNullable<String>('user_id'), isNull);
-        expect(convRows.single.read<String>('sync_status'), 'pending');
-        expect(convRows.single.readNullable<String>('synced_at'), isNull);
-        expect(convRows.single.readNullable<String>('deleted_at'), isNull);
-
-        // Verify legacy message survived intact.
-        final msgRows = await v2Db
-            .customSelect(
-              'SELECT * FROM messages WHERE id = ?',
-              variables: [Variable.withString('legacy-msg-1')],
-            )
-            .get();
-        expect(msgRows, hasLength(1));
-        expect(
-          msgRows.single.read<String>('content'),
-          'Legacy message content',
-        );
-        expect(msgRows.single.read<String>('sync_status'), 'pending');
+        expect(versionRows.single.read<int>('user_version'), 3);
 
         // Verify index on conversations(user_id) was created.
-        final indexRows = await v2Db
+        final indexRows = await v3Db
             .customSelect(
               "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_conversations_user_id'",
             )
             .get();
         expect(indexRows, hasLength(1));
 
-        // Verify legacy unowned rows are NOT exposed to whichever user logs in first.
+        // Verify unowned legacy conversation & cascaded message were discarded.
+        final convRows = await v3Db
+            .customSelect('SELECT id FROM conversations')
+            .get();
+        expect(convRows, isEmpty);
+
+        final msgRows = await v3Db
+            .customSelect('SELECT id FROM messages')
+            .get();
+        expect(msgRows, isEmpty);
+
+        // New user-owned conversations work normally and cascade-delete.
         String? activeUser = 'first-user-to-login';
         final repo = ChatRepository(
-          appDatabase: v2Db,
+          appDatabase: v3Db,
           currentUserIdProvider: () => activeUser,
         );
 
-        expect(await repo.getConversations(), isEmpty);
-        expect(await repo.getConversation('legacy-conv-1'), isNull);
-        expect(await repo.getMessages('legacy-conv-1'), isEmpty);
-
-        await expectLater(
-          () => repo.deleteConversation('legacy-conv-1'),
-          throwsStateError,
-        );
-
-        // Confirm legacy row is still preserved after rejected access/delete.
-        final preservedRows = await v2Db
-            .customSelect(
-              'SELECT id FROM conversations WHERE id = ?',
-              variables: [Variable.withString('legacy-conv-1')],
-            )
-            .get();
-        expect(preservedRows, hasLength(1));
-
-        // New user-owned conversations work normally and cascade-delete.
         final now = DateTime.utc(2026, 11, 28, 5, 0, 0);
         await repo.createConversation(
           ChatConversation(
@@ -443,13 +456,111 @@ void main() {
         await repo.deleteConversation('new-conv-1');
         expect(await repo.getConversations(), isEmpty);
 
-        final cascadedMessages = await v2Db
+        final cascadedMessages = await v3Db
             .customSelect(
               'SELECT id FROM messages WHERE id = ?',
               variables: [Variable.withString('new-msg-1')],
             )
             .get();
         expect(cascadedMessages, isEmpty);
+      },
+    );
+
+    test(
+      'v2 -> v3 discards unowned rows while preserving owned conversations and messages',
+      () async {
+        final dbFile = File('${tempDir.path}/aether_ai_v2_to_v3.db');
+
+        final v2Db = _LegacyV2Database(NativeDatabase(dbFile));
+        await v2Db.customStatement(
+          '''
+          INSERT INTO conversations (id, user_id, title, created_at, updated_at)
+          VALUES (?, NULL, ?, ?, ?)
+          ''',
+          [
+            'unowned-conv',
+            'Unowned Chat',
+            '2026-10-18T10:00:00.000Z',
+            '2026-10-18T10:05:00.000Z',
+          ],
+        );
+        await v2Db.customStatement(
+          '''
+          INSERT INTO messages (id, conversation_id, content, role, created_at, status)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ''',
+          [
+            'unowned-msg',
+            'unowned-conv',
+            'Orphaned',
+            'user',
+            '2026-10-18T10:05:00.000Z',
+            'sent',
+          ],
+        );
+        await v2Db.customStatement(
+          '''
+          INSERT INTO conversations (id, user_id, title, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?)
+          ''',
+          [
+            'owned-conv',
+            'user-a',
+            'User A Owned Chat',
+            '2026-11-28T04:00:00.000Z',
+            '2026-11-28T04:05:00.000Z',
+          ],
+        );
+        await v2Db.customStatement(
+          '''
+          INSERT INTO messages (id, conversation_id, content, role, created_at, status)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ''',
+          [
+            'owned-msg',
+            'owned-conv',
+            'Keep me',
+            'user',
+            '2026-11-28T04:05:00.000Z',
+            'sent',
+          ],
+        );
+        await v2Db.close();
+
+        final v3Db = AppDatabase(NativeDatabase(dbFile));
+        addTearDown(() async => v3Db.close());
+
+        final versionRows = await v3Db
+            .customSelect('PRAGMA user_version')
+            .get();
+        expect(versionRows.single.read<int>('user_version'), 3);
+
+        final repo = ChatRepository(
+          appDatabase: v3Db,
+          currentUserIdProvider: () => 'user-a',
+        );
+
+        final conversations = await repo.getConversations();
+        expect(conversations, hasLength(1));
+        expect(conversations.first.id, 'owned-conv');
+        expect(conversations.first.title, 'User A Owned Chat');
+
+        final messages = await repo.getMessages('owned-conv');
+        expect(messages, hasLength(1));
+        expect(messages.first.content, 'Keep me');
+
+        final remainingUnowned = await v3Db
+            .customSelect('SELECT id FROM conversations WHERE user_id IS NULL')
+            .get();
+        expect(remainingUnowned, isEmpty);
+
+        final remainingUnownedMsgs = await v3Db
+            .customSelect(
+              'SELECT id FROM messages WHERE id = ?',
+              variables: [Variable.withString('unowned-msg')],
+            )
+            .get();
+        expect(remainingUnownedMsgs, isEmpty);
       },
     );
   });

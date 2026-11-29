@@ -2,14 +2,19 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class AuthService {
-  final SupabaseClient _supabase = Supabase.instance.client;
+  final SupabaseClient _supabase;
+
+  AuthService({SupabaseClient? supabase})
+    : _supabase = supabase ?? Supabase.instance.client;
 
   User? get currentUser => _supabase.auth.currentUser;
 
   Stream<AuthState> get authStateChanges => _supabase.auth.onAuthStateChange;
 
-  // Create an account
+  String get _redirectUrl =>
+      kIsWeb ? '${Uri.base.origin}/' : 'aetherai://auth-callback/';
 
+  // Create an account
   Future<AuthResponse> signUp({
     required String fullName,
     required String email,
@@ -19,9 +24,16 @@ class AuthService {
       email: email.trim(),
       password: password,
       data: {'display_name': fullName.trim()},
-      emailRedirectTo: kIsWeb
-          ? 'http://localhost:3000'
-          : 'aetherai://auth-callback/',
+      emailRedirectTo: _redirectUrl,
+    );
+  }
+
+  // Resend signup confirmation email
+  Future<void> resendVerificationEmail({required String email}) async {
+    await _supabase.auth.resend(
+      type: OtpType.signup,
+      email: email.trim(),
+      emailRedirectTo: _redirectUrl,
     );
   }
 
@@ -40,7 +52,7 @@ class AuthService {
   Future<bool> signInWithGoogle() async {
     return await _supabase.auth.signInWithOAuth(
       OAuthProvider.google,
-      redirectTo: kIsWeb ? null : 'aetherai://auth-callback/',
+      redirectTo: kIsWeb ? '${Uri.base.origin}/' : _redirectUrl,
       authScreenLaunchMode: kIsWeb
           ? LaunchMode.platformDefault
           : LaunchMode.externalApplication,
@@ -54,6 +66,16 @@ class AuthService {
 
   // Request password reset
   Future<void> resetPassword({required String email}) async {
-    await _supabase.auth.resetPasswordForEmail(email.trim());
+    await _supabase.auth.resetPasswordForEmail(
+      email.trim(),
+      redirectTo: _redirectUrl,
+    );
+  }
+
+  // Update the signed-in user's password (e.g. after recovery link).
+  Future<UserResponse> updatePassword({required String newPassword}) async {
+    return await _supabase.auth.updateUser(
+      UserAttributes(password: newPassword),
+    );
   }
 }

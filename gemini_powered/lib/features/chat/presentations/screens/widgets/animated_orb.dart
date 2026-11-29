@@ -1,12 +1,8 @@
-
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
 class AnimatedOrb extends StatefulWidget {
-  const AnimatedOrb({
-    super.key,
-    this.size = 1000,
-  });
+  const AnimatedOrb({super.key, this.size = 1000});
 
   final double size;
 
@@ -52,10 +48,7 @@ class _AnimatedOrbState extends State<AnimatedOrb> {
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return const Center(
-              child: Icon(
-                Icons.error_outline,
-                color: Colors.white54,
-              ),
+              child: Icon(Icons.error_outline, color: Colors.white54),
             );
           }
 
