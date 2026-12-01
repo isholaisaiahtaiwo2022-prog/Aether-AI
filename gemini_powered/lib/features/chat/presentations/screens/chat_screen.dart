@@ -1,16 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 import 'package:testing/features/chat/presentations/screens/settings_screen.dart';
 import 'package:testing/core/theme/app_theme.dart';
 // import 'package:testing/features/chat/presentations/screens/widgets/animated_orb.dart';
 import 'package:testing/features/chat/data/repositories/chat_repository.dart';
+import 'package:testing/features/chat/data/repositories/services/ai_service.dart';
 import 'package:testing/features/chat/domain/models/chat_conversation.dart';
 import 'package:testing/features/chat/domain/models/chat_message.dart';
+import 'package:testing/features/chat/presentations/widgets/typing_indicator.dart';
 
 class ChatScreen extends StatefulWidget {
   final ChatRepository? chatRepository;
+  final AiService? aiService;
 
-  const ChatScreen({super.key, this.chatRepository});
+  const ChatScreen({super.key, this.chatRepository, this.aiService});
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -26,6 +31,12 @@ class _ChatScreenState extends State<ChatScreen> {
   late final ChatRepository _chatRepository =
       widget.chatRepository ?? ChatRepository();
 
+  late final AiService _aiService = widget.aiService ?? AiService();
+
+  /// Tracks an in-progress SSE subscription so we can cancel it if the user
+  /// taps the Stop button or navigates away.
+  StreamSubscription<String>? _aiSubscription;
+
   final List<ChatMessage> _messages = [];
 
   List<ChatConversation> _conversations = [];
@@ -34,6 +45,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
   bool _isLoadingHistory = false;
   bool _isSendingMessage = false;
+
+  /// True while Aether AI is streaming a response (dots are visible).
+  bool _isAiTyping = false;
 
   @override
   void initState() {
@@ -69,7 +83,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  // Send and save a message.
+  // Send the user's message then stream an AI response.
   Future<void> _sendMessage() async {
     final message = _messageController.text.trim();
 
@@ -82,7 +96,7 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       final now = DateTime.now().toUtc();
 
-      // Create a conversation if one is not currently active.
+      // ── 1. Create a conversation if one is not currently active ───────────────
       if (_currentConversationId == null) {
         final conversationId = _uuid.v4();
 
@@ -96,12 +110,11 @@ class _ChatScreenState extends State<ChatScreen> {
         );
 
         await _chatRepository.createConversation(conversation);
-
         _currentConversationId = conversationId;
       }
 
-      // Create the message object.
-      final chatMessage = ChatMessage(
+      // ── 2. Build & persist the user message ───────────────────────────────────
+      final userMessage = ChatMessage(
         id: _uuid.v4(),
         content: message,
         role: MessageRole.user,
@@ -109,35 +122,172 @@ class _ChatScreenState extends State<ChatScreen> {
         status: MessageStatus.sent,
       );
 
-      // Save the message in SQLite.
-      await _chatRepository.saveMessage(_currentConversationId!, chatMessage);
+      await _chatRepository.saveMessage(_currentConversationId!, userMessage);
 
       if (!mounted) return;
 
+      // Show the user message in the UI immediately.
       setState(() {
-        _messages.add(chatMessage);
+        _messages.add(userMessage);
         _messageController.clear();
-        _isSendingMessage = false;
       });
 
-      await _loadConversations();
+      _scrollToBottom();
 
+      // ── 3. Add a placeholder for the AI reply (shows typing indicator) ────────
+      final assistantPlaceholder = ChatMessage(
+        id: _uuid.v4(),
+        content: '',
+        role: MessageRole.assistant,
+        createdAt: DateTime.now().toUtc(),
+        status: MessageStatus.pending,
+      );
+
+      setState(() {
+        _isAiTyping = true;
+        _messages.add(assistantPlaceholder);
+      });
+
+      _scrollToBottom();
+
+      // ── 4. Stream the AI response ──────────────────────────────────────────────
+      // We build the history that the AI sees: everything up to but NOT
+      // including the empty placeholder we just added.
+      final historyToSend = _messages
+          .where((m) => m.id != assistantPlaceholder.id)
+          .toList();
+
+      String accumulated = '';
+      bool streamErrored = false;
+
+      // Cancel any previous subscription (safety net).
+      await _aiSubscription?.cancel();
+
+      final completer = Completer<void>();
+
+      _aiSubscription = _aiService
+          .streamResponse(messages: historyToSend)
+          .listen(
+            (chunk) {
+              if (!mounted) return;
+              accumulated += chunk;
+
+              // Replace the placeholder with the growing response text.
+              final idx = _messages.indexWhere(
+                (m) => m.id == assistantPlaceholder.id,
+              );
+              if (idx != -1) {
+                setState(() {
+                  _messages[idx] = assistantPlaceholder.copyWith(
+                    content: accumulated,
+                  );
+                });
+              }
+
+              _scrollToBottom();
+            },
+            onError: (Object error) {
+              debugPrint('[ChatScreen] AI stream error: $error');
+              streamErrored = true;
+              completer.complete();
+            },
+            onDone: () {
+              completer.complete();
+            },
+            cancelOnError: true,
+          );
+
+      // Wait for stream to finish.
+      await completer.future;
+
+      if (!mounted) return;
+
+      // ── 5. Finalise & persist the assistant message ───────────────────────────
+      final idx = _messages.indexWhere((m) => m.id == assistantPlaceholder.id);
+
+      if (streamErrored || accumulated.trim().isEmpty) {
+        // Stream failed — mark the placeholder as failed.
+        if (idx != -1) {
+          setState(() {
+            _messages[idx] = assistantPlaceholder.copyWith(
+              content: 'Something went wrong. Please try again.',
+              status: MessageStatus.failed,
+            );
+            _isAiTyping = false;
+            _isSendingMessage = false;
+          });
+        }
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Aether AI could not respond. Please try again.'),
+          ),
+        );
+      } else {
+        // Stream succeeded — save the final assistant message to SQLite.
+        final finalAssistantMessage = assistantPlaceholder.copyWith(
+          content: accumulated,
+          status: MessageStatus.sent,
+        );
+
+        await _chatRepository.saveMessage(
+          _currentConversationId!,
+          finalAssistantMessage,
+        );
+
+        if (!mounted) return;
+
+        if (idx != -1) {
+          setState(() {
+            _messages[idx] = finalAssistantMessage;
+            _isAiTyping = false;
+            _isSendingMessage = false;
+          });
+        }
+      }
+
+      await _loadConversations();
       _scrollToBottom();
     } catch (error) {
       if (!mounted) return;
 
       setState(() {
         _isSendingMessage = false;
+        _isAiTyping = false;
       });
 
-      debugPrint('Error sending message: $error');
+      debugPrint('[ChatScreen] Error sending message: $error');
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Unable to save message. Please try again.'),
+          content: Text('Unable to send message. Please try again.'),
         ),
       );
     }
+  }
+
+  /// Cancels the current AI stream. Called when the user taps Stop.
+  Future<void> _stopStreaming() async {
+    await _aiSubscription?.cancel();
+    _aiSubscription = null;
+
+    if (!mounted) return;
+
+    setState(() {
+      _isAiTyping = false;
+      _isSendingMessage = false;
+
+      // If the last message is a still-pending assistant placeholder, mark it.
+      if (_messages.isNotEmpty &&
+          _messages.last.role == MessageRole.assistant &&
+          _messages.last.status == MessageStatus.pending) {
+        final last = _messages.last;
+        _messages[_messages.length - 1] = last.copyWith(
+          content: last.content.isEmpty ? '(stopped)' : last.content,
+          status: MessageStatus.sent,
+        );
+      }
+    });
   }
 
   // Open a previously saved conversation.
@@ -262,6 +412,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _aiSubscription?.cancel();
     _messageController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -574,10 +725,25 @@ class _ChatScreenState extends State<ChatScreen> {
 
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
 
-      itemCount: _messages.length,
+      // Extra slot at the end for the typing indicator while AI is composing.
+      itemCount: _messages.length + (_isAiTyping ? 1 : 0),
 
       itemBuilder: (context, index) {
+        // The last slot is the typing indicator while AI is composing.
+        if (_isAiTyping && index == _messages.length) {
+          return const TypingIndicator();
+        }
+
         final message = _messages[index];
+
+        // A pending (streaming) assistant message shows the growing text.
+        // If it's still empty (first chunk hasn't arrived yet), skip the
+        // bubble — the TypingIndicator already occupies that position.
+        if (message.role == MessageRole.assistant &&
+            message.status == MessageStatus.pending &&
+            message.content.isEmpty) {
+          return const SizedBox.shrink();
+        }
 
         return Align(
           alignment: message.isUser
@@ -609,9 +775,41 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
 
-            child: Text(
-              message.content,
-              style: const TextStyle(fontSize: 15, height: 1.5),
+            child: Column(
+              crossAxisAlignment: message.isUser
+                  ? CrossAxisAlignment.end
+                  : CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  message.content,
+                  style: const TextStyle(fontSize: 15, height: 1.5),
+                ),
+
+                // Show a small "failed" badge on errored messages.
+                if (message.status == MessageStatus.failed)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.error_outline,
+                          size: 13,
+                          color: Colors.redAccent,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Failed to send',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.redAccent.shade100,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
             ),
           ),
         );
@@ -659,6 +857,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
                 onSubmitted: (_) => _sendMessage(),
 
+                // Disable the field while AI is responding.
                 enabled: !_isSendingMessage,
 
                 style: const TextStyle(fontSize: 15, height: 1.4),
@@ -684,29 +883,45 @@ class _ChatScreenState extends State<ChatScreen> {
             Padding(
               padding: const EdgeInsets.only(bottom: 2),
 
-              child: IconButton.filled(
-                onPressed: _isSendingMessage ? null : _sendMessage,
-
-                tooltip: 'Send message',
-
-                style: IconButton.styleFrom(
-                  backgroundColor: AppTheme.primary,
-                  foregroundColor: Colors.black,
-                  minimumSize: const Size(44, 44),
-                  shape: const CircleBorder(),
-                ),
-
-                icon: _isSendingMessage
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.black,
+              // Show a Stop button while streaming; Send button otherwise.
+              child: _isAiTyping
+                  ? IconButton.filled(
+                      onPressed: _stopStreaming,
+                      tooltip: 'Stop generating',
+                      style: IconButton.styleFrom(
+                        backgroundColor: AppTheme.surface,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(44, 44),
+                        shape: const CircleBorder(),
+                        side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.2),
                         ),
-                      )
-                    : const Icon(Icons.arrow_upward),
-              ),
+                      ),
+                      icon: const Icon(Icons.stop_rounded, size: 20),
+                    )
+                  : IconButton.filled(
+                      onPressed: _isSendingMessage ? null : _sendMessage,
+
+                      tooltip: 'Send message',
+
+                      style: IconButton.styleFrom(
+                        backgroundColor: AppTheme.primary,
+                        foregroundColor: Colors.black,
+                        minimumSize: const Size(44, 44),
+                        shape: const CircleBorder(),
+                      ),
+
+                      icon: _isSendingMessage
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.black,
+                              ),
+                            )
+                          : const Icon(Icons.arrow_upward),
+                    ),
             ),
           ],
         ),
