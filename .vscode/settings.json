@@ -1,0 +1,6 @@
+{
+  "deno.enablePaths": [
+    "gemini_powered/supabase/functions"
+  ],
+  "cmake.sourceDirectory": "C:/Users/HomePC/Desktop/Mobile/Aether AI1/gemini_powered/linux"
+}
