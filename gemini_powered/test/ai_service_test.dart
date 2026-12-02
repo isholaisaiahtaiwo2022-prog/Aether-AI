@@ -1,175 +1,279 @@
-// Tests for AiService — verifies SSE parsing, error handling, and the
-// system prompt injection logic without hitting a real Supabase instance.
-//
-// Because SupabaseClient uses platform channels internally, we test the
-// SSE parsing logic in isolation using plain Dart unit tests.
-
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:testing/features/chat/data/repositories/services/ai_service.dart';
 import 'package:testing/features/chat/domain/models/chat_message.dart';
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-// These replicate the SSE-parsing logic from AiService so we can test it
-// without needing a live Supabase + Edge Function.
+class _FakeFunctionsClient extends Fake implements FunctionsClient {
+  Future<FunctionResponse> Function(
+    String functionName, {
+    Map<String, String>? headers,
+    Object? body,
+    HttpMethod method,
+  })?
+  onInvoke;
 
-/// Parses a raw SSE body string (the same format the Edge Function emits)
-/// and returns all text chunks in order.
-List<String> parseSseBody(String body) {
-  final chunks = <String>[];
-  final lines = body.split('\n');
+  String? lastFunctionName;
+  Object? lastBody;
+  Map<String, String>? lastHeaders;
 
-  for (final line in lines) {
-    if (!line.startsWith('data:')) continue;
+  @override
+  Future<FunctionResponse> invoke(
+    String functionName, {
+    Map<String, String>? headers,
+    Object? body,
+    Iterable<dynamic>? files,
+    Map<String, dynamic>? queryParameters,
+    HttpMethod method = HttpMethod.post,
+    String? region,
+    Future<void>? abortSignal,
+  }) async {
+    lastFunctionName = functionName;
+    lastBody = body;
+    lastHeaders = headers;
 
-    final jsonStr = line.substring(5).trim();
-    if (jsonStr == '[DONE]') break;
-    if (jsonStr.isEmpty) continue;
-
-    try {
-      final chunk = json.decode(jsonStr) as Map<String, dynamic>;
-      if (chunk.containsKey('text')) {
-        final text = chunk['text'] as String;
-        if (text.isNotEmpty) chunks.add(text);
-      }
-    } catch (_) {
-      // Skip malformed chunks — mirrors AiService behaviour.
+    final handler = onInvoke;
+    if (handler == null) {
+      throw StateError('No onInvoke handler configured');
     }
+
+    return handler(functionName, headers: headers, body: body, method: method);
   }
-
-  return chunks;
 }
 
-/// Builds the history payload exactly as AiService does.
-List<Map<String, String>> buildPayload(List<ChatMessage> messages) {
-  const int maxHistory = 20;
-  final history = messages.length > maxHistory
-      ? messages.sublist(messages.length - maxHistory)
-      : messages;
-
-  return history.map((msg) {
-    return {
-      'role': msg.role == MessageRole.user ? 'user' : 'model',
-      'content': msg.content,
-    };
-  }).toList();
+ChatMessage _makeMsg(String content, MessageRole role) {
+  return ChatMessage(
+    id: content,
+    content: content,
+    role: role,
+    createdAt: DateTime.utc(2026, 12, 1),
+    status: MessageStatus.sent,
+  );
 }
 
-// ─── Tests ────────────────────────────────────────────────────────────────────
 void main() {
-  group('SSE body parsing', () {
-    test('extracts text chunks from a well-formed SSE body', () {
-      const body =
-          'data: {"text":"Hello"}\n'
-          'data: {"text":" world"}\n'
-          'data: [DONE]\n';
+  group('AiService.parseSseByteStream', () {
+    test('yields text chunks incrementally across split byte frames', () async {
+      // Split an SSE frame mid-line and split a multi-byte UTF-8 emoji across
+      // two separate byte chunks to verify stateful UTF-8 and line buffering.
+      final fullSseBytes = utf8.encode(
+        'data: {"text":"Hello "}\n\n'
+        'data: {"text":"Aether ✨"}\n\n'
+        'data: [DONE]\n\n',
+      );
 
-      final chunks = parseSseBody(body);
-      expect(chunks, ['Hello', ' world']);
+      final splitPoint1 = 12; // inside first JSON chunk
+      final splitPoint2 = fullSseBytes.length - 18; // inside UTF-8 emoji/line
+
+      final byteStream = Stream<List<int>>.fromIterable([
+        fullSseBytes.sublist(0, splitPoint1),
+        fullSseBytes.sublist(splitPoint1, splitPoint2),
+        fullSseBytes.sublist(splitPoint2),
+      ]);
+
+      final chunks = await AiService.parseSseByteStream(byteStream).toList();
+      expect(chunks, ['Hello ', 'Aether ✨']);
     });
 
-    test('stops reading after [DONE]', () {
-      const body =
+    test('stops reading after [DONE]', () async {
+      final stream = Stream<List<int>>.value(
+        utf8.encode(
           'data: {"text":"first"}\n'
           'data: [DONE]\n'
-          'data: {"text":"should not appear"}\n';
+          'data: {"text":"should not appear"}\n',
+        ),
+      );
 
-      final chunks = parseSseBody(body);
+      final chunks = await AiService.parseSseByteStream(stream).toList();
       expect(chunks, ['first']);
     });
 
-    test('skips empty data lines', () {
-      const body =
-          'data: \n'
-          'data: {"text":"ok"}\n'
-          'data: [DONE]\n';
-
-      final chunks = parseSseBody(body);
-      expect(chunks, ['ok']);
-    });
-
-    test('ignores lines that do not start with "data:"', () {
-      const body =
+    test('skips empty lines, comments, and malformed JSON safely', () async {
+      final stream = Stream<List<int>>.value(
+        utf8.encode(
+          ': keep-alive\n'
           'event: message\n'
-          ': comment\n'
+          'data: \n'
+          'data: not-json\n'
           'data: {"text":"visible"}\n'
-          'data: [DONE]\n';
+          'data: [DONE]\n',
+        ),
+      );
 
-      final chunks = parseSseBody(body);
+      final chunks = await AiService.parseSseByteStream(stream).toList();
       expect(chunks, ['visible']);
     });
 
-    test('skips malformed JSON without throwing', () {
-      const body =
-          'data: not-json\n'
-          'data: {"text":"after-bad"}\n'
-          'data: [DONE]\n';
+    test(
+      'throws AiServiceException when stream emits an error chunk',
+      () async {
+        final stream = Stream<List<int>>.value(
+          utf8.encode(
+            'data: {"text":"partial"}\n'
+            'data: {"error":"Stream interrupted"}\n',
+          ),
+        );
 
-      final chunks = parseSseBody(body);
-      expect(chunks, ['after-bad']);
-    });
-
-    test('returns empty list for body with only [DONE]', () {
-      const body = 'data: [DONE]\n';
-      expect(parseSseBody(body), isEmpty);
-    });
-
-    test('returns empty list for empty body', () {
-      expect(parseSseBody(''), isEmpty);
-    });
-
-    test('concatenated chunks produce correct full text', () {
-      const body =
-          'data: {"text":"The "}\n'
-          'data: {"text":"quick "}\n'
-          'data: {"text":"brown fox"}\n'
-          'data: [DONE]\n';
-
-      final fullText = parseSseBody(body).join();
-      expect(fullText, 'The quick brown fox');
-    });
+        await expectLater(
+          AiService.parseSseByteStream(stream).toList(),
+          throwsA(
+            isA<AiServiceException>().having(
+              (e) => e.message,
+              'message',
+              'Stream interrupted',
+            ),
+          ),
+        );
+      },
+    );
   });
 
-  group('buildPayload — history trimming', () {
-    ChatMessage makeMsg(String content, MessageRole role) {
-      return ChatMessage(
-        id: content,
-        content: content,
-        role: role,
-        createdAt: DateTime.now(),
-        status: MessageStatus.sent,
-      );
-    }
-
+  group('AiService.buildPayload', () {
     test('sends all messages when count <= 20', () {
       final msgs = List.generate(
         10,
-        (i) =>
-            makeMsg('msg$i', i.isEven ? MessageRole.user : MessageRole.assistant),
+        (i) => _makeMsg(
+          'msg$i',
+          i.isEven ? MessageRole.user : MessageRole.assistant,
+        ),
       );
 
-      final payload = buildPayload(msgs);
+      final payload = AiService.buildPayload(msgs);
       expect(payload.length, 10);
     });
 
     test('trims to the last 20 messages when history is long', () {
-      final msgs = List.generate(30, (i) => makeMsg('msg$i', MessageRole.user));
+      final msgs = List.generate(
+        30,
+        (i) => _makeMsg('msg$i', MessageRole.user),
+      );
 
-      final payload = buildPayload(msgs);
+      final payload = AiService.buildPayload(msgs);
       expect(payload.length, 20);
-      // The first message in the payload should be "msg10" (index 10 of 30).
       expect(payload.first['content'], 'msg10');
       expect(payload.last['content'], 'msg29');
     });
 
-    test('maps user role correctly', () {
-      final msgs = [makeMsg('hi', MessageRole.user)];
-      expect(buildPayload(msgs).first['role'], 'user');
+    test('maps user and assistant roles correctly', () {
+      final payload = AiService.buildPayload([
+        _makeMsg('hi', MessageRole.user),
+        _makeMsg('reply', MessageRole.assistant),
+      ]);
+
+      expect(payload, [
+        {'role': 'user', 'content': 'hi'},
+        {'role': 'model', 'content': 'reply'},
+      ]);
+    });
+  });
+
+  group('AiService.streamResponse', () {
+    test(
+      'streams live Stream<List<int>> response (functions_client SSE)',
+      () async {
+        final fakeFunctions = _FakeFunctionsClient()
+          ..onInvoke = (name, {headers, body, method = HttpMethod.post}) async {
+            final controller = StreamController<List<int>>();
+            // Emit SSE chunks asynchronously as they arrive from network.
+            scheduleMicrotask(() {
+              controller.add(utf8.encode('data: {"text":"I am "}\n\n'));
+              controller.add(utf8.encode('data: {"text":"Aether AI."}\n\n'));
+              controller.add(utf8.encode('data: [DONE]\n\n'));
+              controller.close();
+            });
+
+            return FunctionResponse(data: controller.stream, status: 200);
+          };
+
+        final service = AiService(functionsClient: fakeFunctions);
+        final chunks = await service
+            .streamResponse(
+              messages: [_makeMsg('Which AI is this?', MessageRole.user)],
+            )
+            .toList();
+
+        expect(fakeFunctions.lastFunctionName, 'chat');
+        expect(fakeFunctions.lastBody, {
+          'messages': [
+            {'role': 'user', 'content': 'Which AI is this?'},
+          ],
+        });
+        expect(chunks.join(), 'I am Aether AI.');
+      },
+    );
+
+    test('also supports buffered Uint8List and String responses', () async {
+      final fakeBytes = _FakeFunctionsClient()
+        ..onInvoke = (name, {headers, body, method = HttpMethod.post}) async {
+          return FunctionResponse(
+            data: Uint8List.fromList(
+              utf8.encode('data: {"text":"bytes-ok"}\n\ndata: [DONE]\n\n'),
+            ),
+            status: 200,
+          );
+        };
+
+      final bytesService = AiService(functionsClient: fakeBytes);
+      expect(
+        await bytesService
+            .streamResponse(messages: [_makeMsg('hi', MessageRole.user)])
+            .toList(),
+        ['bytes-ok'],
+      );
+
+      final fakeString = _FakeFunctionsClient()
+        ..onInvoke = (name, {headers, body, method = HttpMethod.post}) async {
+          return const FunctionResponse(
+            data: 'data: {"text":"string-ok"}\n\ndata: [DONE]\n\n',
+            status: 200,
+          );
+        };
+
+      final stringService = AiService(functionsClient: fakeString);
+      expect(
+        await stringService
+            .streamResponse(messages: [_makeMsg('hi', MessageRole.user)])
+            .toList(),
+        ['string-ok'],
+      );
     });
 
-    test('maps assistant role to "model"', () {
-      final msgs = [makeMsg('reply', MessageRole.assistant)];
-      expect(buildPayload(msgs).first['role'], 'model');
+    test('wraps FunctionException into AiServiceException', () async {
+      final fakeFunctions = _FakeFunctionsClient()
+        ..onInvoke = (name, {headers, body, method = HttpMethod.post}) async {
+          throw const FunctionException(status: 500, details: 'boom');
+        };
+
+      final service = AiService(functionsClient: fakeFunctions);
+
+      await expectLater(
+        service
+            .streamResponse(messages: [_makeMsg('hi', MessageRole.user)])
+            .toList(),
+        throwsA(isA<AiServiceException>()),
+      );
+    });
+
+    test('throws AiServiceException on unexpected response type', () async {
+      final fakeFunctions = _FakeFunctionsClient()
+        ..onInvoke = (name, {headers, body, method = HttpMethod.post}) async {
+          return const FunctionResponse(
+            data: {'unexpected': true},
+            status: 200,
+          );
+        };
+
+      final service = AiService(functionsClient: fakeFunctions);
+
+      await expectLater(
+        service
+            .streamResponse(messages: [_makeMsg('hi', MessageRole.user)])
+            .toList(),
+        throwsA(isA<AiServiceException>()),
+      );
     });
   });
 }

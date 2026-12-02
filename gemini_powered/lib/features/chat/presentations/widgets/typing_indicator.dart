@@ -3,8 +3,8 @@ import 'package:testing/core/theme/app_theme.dart';
 
 /// Three animated dots shown while Aether AI is generating a response.
 ///
-/// Each dot fades and scales in sequence, giving a "breathing" pulse effect
-/// that matches the app's dark, minimal aesthetic.
+/// Uses a single repeating controller with staggered intervals so there are no
+/// uncancelled `Future.delayed` timers when the indicator is dismissed.
 class TypingIndicator extends StatefulWidget {
   const TypingIndicator({super.key});
 
@@ -13,44 +13,48 @@ class TypingIndicator extends StatefulWidget {
 }
 
 class _TypingIndicatorState extends State<TypingIndicator>
-    with TickerProviderStateMixin {
-  /// One controller per dot, staggered in phase.
-  late final List<AnimationController> _controllers;
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
   late final List<Animation<double>> _scales;
 
   static const int _dotCount = 3;
-  static const Duration _period = Duration(milliseconds: 600);
-  static const Duration _stagger = Duration(milliseconds: 160);
+  static const Duration _period = Duration(milliseconds: 1200);
 
   @override
   void initState() {
     super.initState();
 
-    _controllers = List.generate(_dotCount, (i) {
-      return AnimationController(vsync: this, duration: _period)
-        ..addListener(() => setState(() {}));
+    _controller = AnimationController(vsync: this, duration: _period)..repeat();
+
+    final pulseTween = TweenSequence<double>([
+      TweenSequenceItem(
+        tween: Tween<double>(
+          begin: 0.5,
+          end: 1.0,
+        ).chain(CurveTween(curve: Curves.easeInOut)),
+        weight: 1,
+      ),
+      TweenSequenceItem(
+        tween: Tween<double>(
+          begin: 1.0,
+          end: 0.5,
+        ).chain(CurveTween(curve: Curves.easeInOut)),
+        weight: 1,
+      ),
+    ]);
+
+    _scales = List.generate(_dotCount, (i) {
+      final start = i * 0.2;
+      final end = start + 0.6;
+      return pulseTween.animate(
+        CurvedAnimation(parent: _controller, curve: Interval(start, end)),
+      );
     });
-
-    _scales = _controllers.map((controller) {
-      return Tween<double>(
-        begin: 0.5,
-        end: 1.0,
-      ).animate(CurvedAnimation(parent: controller, curve: Curves.easeInOut));
-    }).toList();
-
-    // Start each dot with a staggered delay.
-    for (int i = 0; i < _dotCount; i++) {
-      Future.delayed(_stagger * i, () {
-        if (mounted) _controllers[i].repeat(reverse: true);
-      });
-    }
   }
 
   @override
   void dispose() {
-    for (final c in _controllers) {
-      c.dispose();
-    }
+    _controller.dispose();
     super.dispose();
   }
 

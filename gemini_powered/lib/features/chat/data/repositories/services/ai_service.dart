@@ -18,45 +18,97 @@ import 'package:testing/features/chat/domain/models/chat_message.dart';
 /// }
 /// ```
 class AiService {
-  /// Optionally inject a [SupabaseClient] for unit testing.
-  AiService({SupabaseClient? client})
-    : _client = client ?? Supabase.instance.client;
+  /// Optionally inject a [SupabaseClient] or [FunctionsClient] for unit
+  /// testing.
+  AiService({SupabaseClient? client, FunctionsClient? functionsClient})
+    : _functionsClient =
+          functionsClient ?? (client ?? Supabase.instance.client).functions;
 
-  final SupabaseClient _client;
+  final FunctionsClient _functionsClient;
 
   /// Name of the deployed Supabase Edge Function.
   static const String _functionName = 'chat';
 
-  /// Streams Aether AI's response text one chunk at a time.
-  ///
-  /// [messages] is the full conversation so far.  Only the last [_maxHistory]
-  /// pairs are sent to stay inside the model's context window.
-  ///
-  /// Yields plain-text fragments as they arrive from Gemini's SSE stream.
-  /// Throws [AiServiceException] if the call fails.
-  Stream<String> streamResponse({required List<ChatMessage> messages}) async* {
-    // ── Build the history payload ──────────────────────────────────────────────
-    // Trim context: keep only the most recent _maxHistory messages so we don't
-    // exceed Gemini's context window on long conversations.
-    const int maxHistory = 20;
-    final history = messages.length > maxHistory
-        ? messages.sublist(messages.length - maxHistory)
+  /// Maximum number of recent messages forwarded to keep within context limits.
+  static const int _maxHistory = 20;
+
+  /// Maps conversation history to the JSON payload expected by the Edge
+  /// Function, keeping only the most recent [_maxHistory] messages.
+  @visibleForTesting
+  static List<Map<String, String>> buildPayload(List<ChatMessage> messages) {
+    final history = messages.length > _maxHistory
+        ? messages.sublist(messages.length - _maxHistory)
         : messages;
 
-    // Map Dart models → JSON the Edge Function expects.
-    final payload = history.map((msg) {
+    return history.map((msg) {
       return {
         'role': msg.role == MessageRole.user ? 'user' : 'model',
         'content': msg.content,
       };
     }).toList();
+  }
 
-    // ── Invoke the Edge Function ───────────────────────────────────────────────
-    // `responseType` must be 'stream' so supabase_flutter returns raw bytes
-    // instead of trying to JSON-decode the SSE body.
+  /// Decodes a UTF-8 SSE byte stream into incremental plain-text fragments.
+  @visibleForTesting
+  static Stream<String> parseSseByteStream(Stream<List<int>> byteStream) {
+    final lines = byteStream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter());
+    return parseSseLines(lines);
+  }
+
+  /// Parses an SSE line stream (`data: {"text":"..."}` / `data: [DONE]`) and
+  /// yields non-empty text chunks as they arrive.
+  @visibleForTesting
+  static Stream<String> parseSseLines(Stream<String> lines) async* {
+    await for (final line in lines) {
+      if (!line.startsWith('data:')) continue;
+
+      final jsonStr = line.substring(5).trim();
+      if (jsonStr == '[DONE]') break;
+      if (jsonStr.isEmpty) continue;
+
+      try {
+        final chunk = json.decode(jsonStr);
+        if (chunk is! Map<String, dynamic>) continue;
+
+        if (chunk.containsKey('text')) {
+          final text = chunk['text'];
+          if (text is String && text.isNotEmpty) {
+            yield text;
+          }
+          continue;
+        }
+
+        if (chunk.containsKey('error')) {
+          throw AiServiceException(
+            chunk['error'] as String? ?? 'Unknown error from AI service.',
+          );
+        }
+      } on AiServiceException {
+        rethrow;
+      } catch (_) {
+        // Ignore malformed JSON chunks (network glitches, partial frames).
+        debugPrint('[AiService] Skipping malformed SSE chunk: $line');
+      }
+    }
+  }
+
+  /// Streams Aether AI's response text one chunk at a time.
+  ///
+  /// [messages] is the full conversation so far. Only the last [_maxHistory]
+  /// messages are sent to stay inside the model's context window.
+  ///
+  /// Yields plain-text fragments as they arrive from Gemini's SSE stream.
+  /// Throws [AiServiceException] if the call fails.
+  Stream<String> streamResponse({required List<ChatMessage> messages}) async* {
+    final payload = buildPayload(messages);
+
+    // `functions_client` inspects the `Content-Type: text/event-stream` header
+    // from the Edge Function and returns a `ByteStream` (`Stream<List<int>>`).
     final FunctionResponse response;
     try {
-      response = await _client.functions.invoke(
+      response = await _functionsClient.invoke(
         _functionName,
         body: {'messages': payload},
         headers: {'Content-Type': 'application/json'},
@@ -76,56 +128,19 @@ class AiService {
       );
     }
 
-    // ── Parse the SSE stream ──────────────────────────────────────────────────
-    // The Edge Function returns text/event-stream.  `response.data` is either
-    // a Uint8List (for small responses) or a stream — we normalise both.
     final dynamic rawData = response.data;
-
-    String fullBody;
-    if (rawData is List<int>) {
-      fullBody = utf8.decode(rawData);
+    if (rawData is Stream<List<int>>) {
+      yield* parseSseByteStream(rawData);
+    } else if (rawData is List<int>) {
+      yield* parseSseByteStream(Stream<List<int>>.value(rawData));
     } else if (rawData is String) {
-      fullBody = rawData;
+      yield* parseSseLines(
+        Stream<String>.fromIterable(const LineSplitter().convert(rawData)),
+      );
     } else {
-      throw AiServiceException(
+      throw const AiServiceException(
         'Received an unexpected response format from the AI service.',
       );
-    }
-
-    // The body is a series of SSE events:
-    //   data: {"text":"Hello"}\n\n
-    //   data: {"text":" world"}\n\n
-    //   data: [DONE]\n\n
-    final lines = fullBody.split('\n');
-    for (final line in lines) {
-      if (!line.startsWith('data:')) continue;
-
-      final jsonStr = line.substring(5).trim(); // remove "data:" prefix
-
-      if (jsonStr == '[DONE]') break;
-      if (jsonStr.isEmpty) continue;
-
-      try {
-        final chunk = json.decode(jsonStr) as Map<String, dynamic>;
-
-        // A streaming text chunk.
-        if (chunk.containsKey('text')) {
-          final text = chunk['text'] as String;
-          if (text.isNotEmpty) yield text;
-          continue;
-        }
-
-        // The Edge Function forwarded a Gemini-level error.
-        if (chunk.containsKey('error')) {
-          throw AiServiceException(
-            chunk['error'] as String? ?? 'Unknown error from AI service.',
-          );
-        }
-      } catch (e) {
-        if (e is AiServiceException) rethrow;
-        // Ignore malformed JSON chunks (network glitches, partial frames).
-        debugPrint('[AiService] Skipping malformed SSE chunk: $line');
-      }
     }
   }
 }
