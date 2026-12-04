@@ -103,7 +103,7 @@ void main() {
   );
 
   testWidgets(
-    'ChatScreen streams assistant response and persists both messages',
+    'ChatScreen streams multi-turn replies, renders Markdown cleanly, and persists messages',
     (WidgetTester tester) async {
       final database = AppDatabase(NativeDatabase.memory());
       addTearDown(() async => database.close());
@@ -113,12 +113,21 @@ void main() {
         currentUserIdProvider: () => 'user-a',
       );
 
-      final controller = StreamController<String>();
+      final turn1Controller = StreamController<String>();
+      final turn2Controller = StreamController<String>();
       addTearDown(() async {
-        if (!controller.isClosed) await controller.close();
+        if (!turn1Controller.isClosed) await turn1Controller.close();
+        if (!turn2Controller.isClosed) await turn2Controller.close();
       });
 
-      final fakeAi = _FakeAiService((_) => controller.stream);
+      var callCount = 0;
+      List<ChatMessage>? secondTurnHistory;
+      final fakeAi = _FakeAiService((history) {
+        callCount++;
+        if (callCount == 1) return turn1Controller.stream;
+        secondTurnHistory = history;
+        return turn2Controller.stream;
+      });
 
       await tester.pumpWidget(
         MaterialApp(
@@ -128,39 +137,60 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 50));
 
-      // Enter a message and tap Send.
+      // Turn 1: send first message.
       await tester.enterText(find.byType(TextField), 'Which AI is this?');
       await tester.tap(find.byTooltip('Send message'));
       await tester.pump(const Duration(milliseconds: 50));
 
-      expect(find.text('Which AI is this?'), findsOneWidget);
+      expect(
+        find.text('Which AI is this?', findRichText: true),
+        findsOneWidget,
+      );
       expect(find.byTooltip('Stop generating'), findsOneWidget);
 
-      // Stream response chunks.
-      controller.add('I am ');
+      turn1Controller.add('I am ');
       await tester.pump(const Duration(milliseconds: 20));
-      expect(find.text('I am '), findsOneWidget);
+      expect(find.textContaining('I am', findRichText: true), findsOneWidget);
 
-      controller.add('Aether AI.');
-      await controller.close();
+      turn1Controller.add('Aether AI.');
+      await turn1Controller.close();
       await tester.pump(const Duration(milliseconds: 50));
 
-      expect(find.text('I am Aether AI.'), findsOneWidget);
+      expect(find.text('I am Aether AI.', findRichText: true), findsOneWidget);
       expect(find.byTooltip('Send message'), findsOneWidget);
 
-      // Verify both messages were persisted to Drift.
+      // Turn 2: send a follow-up message in the same chat with **bold** reply.
+      await tester.enterText(find.byType(TextField), 'Say hello cleanly');
+      await tester.tap(find.byTooltip('Send message'));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      turn2Controller.add('Hello from **Aether AI**!');
+      await turn2Controller.close();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(secondTurnHistory?.length, 3);
+      expect(
+        find.text('Hello from Aether AI!', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.textContaining('**', findRichText: true), findsNothing);
+
+      // Verify all 4 messages were persisted to Drift in the same conversation.
       final conversations = await repository.getConversations();
       expect(conversations.length, 1);
 
       final savedMessages = await repository.getMessages(
         conversations.first.id,
       );
-      expect(savedMessages.length, 2);
+      expect(savedMessages.length, 4);
       expect(savedMessages[0].role, MessageRole.user);
-      expect(savedMessages[0].content, 'Which AI is this?');
       expect(savedMessages[1].role, MessageRole.assistant);
       expect(savedMessages[1].content, 'I am Aether AI.');
-      expect(savedMessages[1].status, MessageStatus.sent);
+      expect(savedMessages[2].role, MessageRole.user);
+      expect(savedMessages[2].content, 'Say hello cleanly');
+      expect(savedMessages[3].role, MessageRole.assistant);
+      expect(savedMessages[3].content, 'Hello from **Aether AI**!');
+      expect(savedMessages[3].status, MessageStatus.sent);
     },
   );
 }

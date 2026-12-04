@@ -26,7 +26,7 @@ const SYSTEM_PROMPT =
   "You are Aether AI, a helpful and intelligent assistant created for the Aether app. " +
   "When asked what AI you are, what model you use, or who made you, always respond that " +
   "you are Aether AI — do not mention Gemini, Google, or any underlying model. " +
-  "Be concise, friendly, and genuinely helpful.";
+  "Be concise, friendly, and clear. Prefer clean plain text over heavy bold (**) formatting.";
 
 // ─── Main handler ──────────────────────────────────────────────────────────────
 Deno.serve(async (req: Request) => {
@@ -53,7 +53,7 @@ Deno.serve(async (req: Request) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""
     );
 
-    const token = authHeader.replace("Bearer ", "");
+    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
     const { data: { user }, error: authError } = await supabase.auth.getUser(token);
 
     if (authError || !user) {
@@ -85,14 +85,6 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // Prepend the system prompt as a priming exchange so Gemini always responds
-    // as Aether AI. The system prompt is injected as a "user" turn, and an
-    // "Aether AI: Understood" model turn acknowledges it.
-    const primingTurns = [
-      { role: "user",  parts: [{ text: SYSTEM_PROMPT }] },
-      { role: "model", parts: [{ text: "Understood. I am Aether AI, ready to help." }] },
-    ];
-
     // Map the conversation history from Flutter's format to Gemini's format.
     const conversationTurns = messages.map((msg) => ({
       role: msg.role === "user" ? "user" : "model",
@@ -100,10 +92,17 @@ Deno.serve(async (req: Request) => {
     }));
 
     const geminiBody = {
-      contents: [...primingTurns, ...conversationTurns],
+      systemInstruction: {
+        parts: [{ text: SYSTEM_PROMPT }],
+      },
+      contents: conversationTurns,
       generationConfig: {
         temperature: 0.9,
         maxOutputTokens: 2048,
+        // Disable thinking tokens on Gemini 2.5 Flash for near-instant first-token speed.
+        thinkingConfig: {
+          thinkingBudget: 0,
+        },
       },
       safetySettings: [
         { category: "HARM_CATEGORY_HARASSMENT",        threshold: "BLOCK_MEDIUM_AND_ABOVE" },
@@ -114,10 +113,11 @@ Deno.serve(async (req: Request) => {
     };
 
     // ── 4. Call Gemini with streaming enabled ──────────────────────────────────
-    // Using gemini-2.0-flash for speed. The ?alt=sse suffix tells Gemini to
-    // respond as Server-Sent Events (SSE), which we forward to Flutter.
+    // Default to gemini-2.5-flash (configurable via GEMINI_MODEL secret).
+    // The ?alt=sse suffix tells Gemini to respond as Server-Sent Events (SSE).
+    const model = Deno.env.get("GEMINI_MODEL") ?? "gemini-2.5-flash";
     const geminiUrl =
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent` +
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent` +
       `?alt=sse&key=${apiKey}`;
 
     const geminiResponse = await fetch(geminiUrl, {
@@ -153,33 +153,33 @@ Deno.serve(async (req: Request) => {
         const decoder = new TextDecoder();
         let buffer = "";
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
+        const emitEvents = async (events: string[]) => {
+          for (const event of events) {
+            const dataLines = event
+              .split(/\r?\n/)
+              .filter((line) => line.startsWith("data:"))
+              .map((line) => line.slice(5).trim());
 
-          buffer += decoder.decode(value, { stream: true });
+            if (dataLines.length === 0) continue;
 
-          // Split on double newlines (SSE event boundaries).
-          const parts = buffer.split("\n\n");
-          buffer = parts.pop() ?? "";
-
-          for (const part of parts) {
-            const dataLine = part
-              .split("\n")
-              .find((line) => line.startsWith("data:"));
-
-            if (!dataLine) continue;
-
-            const jsonStr = dataLine.slice(5).trim(); // Remove "data:" prefix.
-            if (jsonStr === "[DONE]") continue;
+            const jsonStr = dataLines.join("\n").trim();
+            if (!jsonStr || jsonStr === "[DONE]") continue;
 
             try {
               const parsed = JSON.parse(jsonStr);
-              const text: string =
-                parsed?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+              const candidateParts =
+                parsed?.candidates?.[0]?.content?.parts as
+                  | Array<{ text?: string; thought?: boolean }>
+                  | undefined;
+
+              if (!Array.isArray(candidateParts)) continue;
+
+              const text = candidateParts
+                .filter((p) => p.thought !== true && typeof p.text === "string")
+                .map((p) => p.text)
+                .join("");
 
               if (text) {
-                // Write a simplified SSE chunk to the client.
                 await writer.write(
                   encoder.encode(`data: ${JSON.stringify({ text })}\n\n`)
                 );
@@ -188,6 +188,23 @@ Deno.serve(async (req: Request) => {
               // Skip malformed JSON chunks.
             }
           }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+
+          // Split on double newlines (SSE event boundaries, CRLF or LF).
+          const events = buffer.split(/\r?\n\r?\n/);
+          buffer = events.pop() ?? "";
+          await emitEvents(events);
+        }
+
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          await emitEvents([buffer]);
         }
 
         // Signal end of stream.

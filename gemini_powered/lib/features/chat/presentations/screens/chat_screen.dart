@@ -1,9 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:uuid/uuid.dart';
 import 'package:testing/features/chat/presentations/screens/settings_screen.dart';
 import 'package:testing/core/theme/app_theme.dart';
+import 'package:testing/core/widgets/aether_logo.dart';
 // import 'package:testing/features/chat/presentations/screens/widgets/animated_orb.dart';
 import 'package:testing/features/chat/data/repositories/chat_repository.dart';
 import 'package:testing/features/chat/data/repositories/services/ai_service.dart';
@@ -36,6 +40,23 @@ class _ChatScreenState extends State<ChatScreen> {
   /// Tracks an in-progress SSE subscription so we can cancel it if the user
   /// taps the Stop button or navigates away.
   StreamSubscription<String>? _aiSubscription;
+  Completer<void>? _activeStreamCompleter;
+
+  late final FocusNode _composerFocusNode = FocusNode(
+    onKeyEvent: (node, event) {
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.enter &&
+          !HardwareKeyboard.instance.isShiftPressed &&
+          (kIsWeb ||
+              defaultTargetPlatform == TargetPlatform.windows ||
+              defaultTargetPlatform == TargetPlatform.macOS ||
+              defaultTargetPlatform == TargetPlatform.linux)) {
+        _sendMessage();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    },
+  );
 
   final List<ChatMessage> _messages = [];
 
@@ -151,10 +172,15 @@ class _ChatScreenState extends State<ChatScreen> {
       _scrollToBottom();
 
       // ── 4. Stream the AI response ──────────────────────────────────────────────
-      // We build the history that the AI sees: everything up to but NOT
-      // including the empty placeholder we just added.
+      // Exclude the empty placeholder and any prior failed/empty bubbles so
+      // follow-up turns always have clean alternating context.
       final historyToSend = _messages
-          .where((m) => m.id != assistantPlaceholder.id)
+          .where(
+            (m) =>
+                m.id != assistantPlaceholder.id &&
+                m.status != MessageStatus.failed &&
+                m.content.trim().isNotEmpty,
+          )
           .toList();
 
       String accumulated = '';
@@ -162,8 +188,13 @@ class _ChatScreenState extends State<ChatScreen> {
 
       // Cancel any previous subscription (safety net).
       await _aiSubscription?.cancel();
+      if (_activeStreamCompleter != null &&
+          !_activeStreamCompleter!.isCompleted) {
+        _activeStreamCompleter!.complete();
+      }
 
       final completer = Completer<void>();
+      _activeStreamCompleter = completer;
 
       _aiSubscription = _aiService
           .streamResponse(messages: historyToSend)
@@ -189,15 +220,15 @@ class _ChatScreenState extends State<ChatScreen> {
             onError: (Object error) {
               debugPrint('[ChatScreen] AI stream error: $error');
               streamErrored = true;
-              completer.complete();
+              if (!completer.isCompleted) completer.complete();
             },
             onDone: () {
-              completer.complete();
+              if (!completer.isCompleted) completer.complete();
             },
             cancelOnError: true,
           );
 
-      // Wait for stream to finish.
+      // Wait for stream to finish (or be stopped).
       await completer.future;
 
       if (!mounted) return;
@@ -206,23 +237,21 @@ class _ChatScreenState extends State<ChatScreen> {
       final idx = _messages.indexWhere((m) => m.id == assistantPlaceholder.id);
 
       if (streamErrored || accumulated.trim().isEmpty) {
-        // Stream failed — mark the placeholder as failed.
-        if (idx != -1) {
+        // Only overwrite the placeholder if the user didn't already stop it.
+        if (idx != -1 && _messages[idx].status == MessageStatus.pending) {
           setState(() {
             _messages[idx] = assistantPlaceholder.copyWith(
               content: 'Something went wrong. Please try again.',
               status: MessageStatus.failed,
             );
-            _isAiTyping = false;
-            _isSendingMessage = false;
           });
-        }
 
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Aether AI could not respond. Please try again.'),
-          ),
-        );
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Aether AI could not respond. Please try again.'),
+            ),
+          );
+        }
       } else {
         // Stream succeeded — save the final assistant message to SQLite.
         final finalAssistantMessage = assistantPlaceholder.copyWith(
@@ -240,8 +269,6 @@ class _ChatScreenState extends State<ChatScreen> {
         if (idx != -1) {
           setState(() {
             _messages[idx] = finalAssistantMessage;
-            _isAiTyping = false;
-            _isSendingMessage = false;
           });
         }
       }
@@ -251,11 +278,6 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (error) {
       if (!mounted) return;
 
-      setState(() {
-        _isSendingMessage = false;
-        _isAiTyping = false;
-      });
-
       debugPrint('[ChatScreen] Error sending message: $error');
 
       ScaffoldMessenger.of(context).showSnackBar(
@@ -263,6 +285,15 @@ class _ChatScreenState extends State<ChatScreen> {
           content: Text('Unable to send message. Please try again.'),
         ),
       );
+    } finally {
+      _aiSubscription = null;
+      _activeStreamCompleter = null;
+      if (mounted) {
+        setState(() {
+          _isSendingMessage = false;
+          _isAiTyping = false;
+        });
+      }
     }
   }
 
@@ -270,6 +301,11 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _stopStreaming() async {
     await _aiSubscription?.cancel();
     _aiSubscription = null;
+
+    if (_activeStreamCompleter != null &&
+        !_activeStreamCompleter!.isCompleted) {
+      _activeStreamCompleter!.complete();
+    }
 
     if (!mounted) return;
 
@@ -413,6 +449,11 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     _aiSubscription?.cancel();
+    if (_activeStreamCompleter != null &&
+        !_activeStreamCompleter!.isCompleted) {
+      _activeStreamCompleter!.complete();
+    }
+    _composerFocusNode.dispose();
     _messageController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -435,11 +476,7 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
 
         title: const Row(
-          children: [
-            Icon(Icons.auto_awesome, color: AppTheme.primary),
-            SizedBox(width: 10),
-            Text('Aether'),
-          ],
+          children: [AetherLogo(size: 28), SizedBox(width: 10), Text('Aether')],
         ),
 
         actions: [
@@ -482,11 +519,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
               child: Row(
                 children: [
-                  const Icon(
-                    Icons.auto_awesome,
-                    color: AppTheme.primary,
-                    size: 26,
-                  ),
+                  const AetherLogo(size: 28),
 
                   const SizedBox(width: 10),
 
@@ -781,10 +814,46 @@ class _ChatScreenState extends State<ChatScreen> {
                   : CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  message.content,
-                  style: const TextStyle(fontSize: 15, height: 1.5),
-                ),
+                if (message.isUser)
+                  SelectableText(
+                    message.content,
+                    style: const TextStyle(fontSize: 15, height: 1.5),
+                  )
+                else
+                  SelectionArea(
+                    child: MarkdownBody(
+                      data: message.content,
+                      shrinkWrap: true,
+                      styleSheet: MarkdownStyleSheet(
+                        p: const TextStyle(
+                          fontSize: 15,
+                          height: 1.5,
+                          color: Colors.white,
+                        ),
+                        strong: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                        em: const TextStyle(
+                          fontStyle: FontStyle.italic,
+                          color: Colors.white,
+                        ),
+                        listBullet: const TextStyle(
+                          fontSize: 15,
+                          color: AppTheme.primary,
+                        ),
+                        code: TextStyle(
+                          fontSize: 13.5,
+                          backgroundColor: Colors.white.withValues(alpha: 0.08),
+                          color: AppTheme.primary,
+                        ),
+                        codeblockDecoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.35),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                  ),
 
                 // Show a small "failed" badge on errored messages.
                 if (message.status == MessageStatus.failed)
@@ -845,6 +914,7 @@ class _ChatScreenState extends State<ChatScreen> {
             Expanded(
               child: TextField(
                 controller: _messageController,
+                focusNode: _composerFocusNode,
 
                 minLines: 1,
                 maxLines: 5,
@@ -856,9 +926,6 @@ class _ChatScreenState extends State<ChatScreen> {
                 textInputAction: TextInputAction.newline,
 
                 onSubmitted: (_) => _sendMessage(),
-
-                // Disable the field while AI is responding.
-                enabled: !_isSendingMessage,
 
                 style: const TextStyle(fontSize: 15, height: 1.4),
 

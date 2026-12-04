@@ -32,6 +32,9 @@ class AiService {
   /// Maximum number of recent messages forwarded to keep within context limits.
   static const int _maxHistory = 20;
 
+  /// Timeout waiting for the Edge Function call or the next streamed byte chunk.
+  static const Duration _requestTimeout = Duration(seconds: 45);
+
   /// Maps conversation history to the JSON payload expected by the Edge
   /// Function, keeping only the most recent [_maxHistory] messages.
   @visibleForTesting
@@ -108,10 +111,18 @@ class AiService {
     // from the Edge Function and returns a `ByteStream` (`Stream<List<int>>`).
     final FunctionResponse response;
     try {
-      response = await _functionsClient.invoke(
-        _functionName,
-        body: {'messages': payload},
-        headers: {'Content-Type': 'application/json'},
+      response = await _functionsClient
+          .invoke(
+            _functionName,
+            body: {'messages': payload},
+            headers: {'Content-Type': 'application/json'},
+          )
+          .timeout(_requestTimeout);
+    } on TimeoutException catch (e) {
+      debugPrint('[AiService] Request timed out: $e');
+      throw AiServiceException(
+        'Aether AI took too long to respond. Please try again.',
+        cause: e,
       );
     } on FunctionException catch (e) {
       debugPrint('[AiService] FunctionException: ${e.details}');
@@ -130,7 +141,19 @@ class AiService {
 
     final dynamic rawData = response.data;
     if (rawData is Stream<List<int>>) {
-      yield* parseSseByteStream(rawData);
+      yield* parseSseByteStream(
+        rawData.timeout(
+          _requestTimeout,
+          onTimeout: (sink) {
+            sink.addError(
+              const AiServiceException(
+                'Connection timed out while receiving response.',
+              ),
+            );
+            sink.close();
+          },
+        ),
+      );
     } else if (rawData is List<int>) {
       yield* parseSseByteStream(Stream<List<int>>.value(rawData));
     } else if (rawData is String) {

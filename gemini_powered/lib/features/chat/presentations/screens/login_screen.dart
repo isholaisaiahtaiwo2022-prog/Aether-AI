@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:testing/core/theme/app_theme.dart';
 import 'package:testing/core/validation/auth_validators.dart';
+import 'package:testing/core/widgets/aether_logo.dart';
 import 'package:testing/features/chat/presentations/screens/signup_screen.dart';
 
 import 'package:testing/features/chat/data/repositories/services/auth_service.dart';
@@ -168,6 +169,8 @@ class _LoginScreenState extends State<LoginScreen>
                       const Center(
                         child: Column(
                           children: [
+                            AetherLogo(size: 56),
+                            SizedBox(height: 12),
                             Text(
                               'AETHER AI',
                               style: TextStyle(

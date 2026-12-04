@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'package:testing/core/network/http_client_factory.dart';
 import 'package:testing/core/theme/app_theme.dart';
 import 'package:testing/features/chat/presentations/screens/auth_gate.dart';
 // import 'package:testing/features/presentxations/screens/auth_gate.dart';
@@ -21,6 +22,7 @@ Future<void> main() async {
   await Supabase.initialize(
     url: supabaseUrl,
     publishableKey: supabasePublishableKey,
+    httpClient: createSupabaseHttpClient(),
   );
 
   runApp(const MyApp());

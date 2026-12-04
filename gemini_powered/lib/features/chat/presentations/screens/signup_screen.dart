@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:testing/core/theme/app_theme.dart';
 import 'package:testing/core/validation/auth_validators.dart';
+import 'package:testing/core/widgets/aether_logo.dart';
 import 'package:testing/features/chat/data/repositories/services/auth_service.dart';
 import 'package:testing/features/chat/presentations/widgets/password_strength_section.dart';
 
@@ -128,11 +129,7 @@ class _SignupScreenState extends State<SignupScreen> {
                   Center(
                     child: Column(
                       children: [
-                        Icon(
-                          Icons.auto_awesome,
-                          size: 42,
-                          color: AppTheme.primary,
-                        ),
+                        const AetherLogo(size: 54),
                         const SizedBox(height: 12),
                         const Text(
                           'AETHER AI',
